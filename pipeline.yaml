@@ -1,0 +1,17 @@
+name: task-api
+
+steps:
+  - name: テスト用のデータベースを起動
+    run: docker compose up -d --wait db
+
+  - name: 部品をインストール
+    run: npm ci
+
+  - name: 型チェックとビルド
+    run: npm run build
+
+  - name: テスト
+    run: npm test
+
+  - name: コンテナのイメージを作る
+    run: docker compose build app
