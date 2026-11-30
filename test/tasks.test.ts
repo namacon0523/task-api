@@ -160,6 +160,11 @@ describe("そのほか", () => {
     expect(res.status).toBe(404);
   });
 
+  it("アクセス回数の制限がかかっている（RateLimit ヘッダーがある）", async () => {
+    const res = await request(app).get("/health");
+    expect(res.headers["ratelimit-policy"]).toBeDefined();
+  });
+
   it("使っているソフトの名前（X-Powered-By）を返さない", async () => {
     const res = await request(app).get("/health");
     expect(res.headers["x-powered-by"]).toBeUndefined();

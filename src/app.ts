@@ -1,11 +1,24 @@
 import express, { type ErrorRequestHandler } from "express";
 import { pool } from "./db.js";
 import { tasksRouter } from "./tasks.js";
+import { rateLimit } from "express-rate-limit";
 
 export const app = express();
 
 app.disable("x-powered-by"); // 使っているソフト（Express）を、外に知らせない
 app.use(express.json()); // 送られてきた JSON を、req.body で読めるようにする
+
+// 1つの IP アドレスから、1分間に100回までしかアクセスできないようにする
+// （たくさんアクセスして、サーバーやデータベースを止める攻撃を防ぐ）
+app.use(
+  rateLimit({
+    windowMs: 60 * 1000, // 数える期間：1分
+    limit: 100, // その期間に許す回数
+    standardHeaders: "draft-8", // 残りの回数などを、応答のヘッダーで知らせる
+    legacyHeaders: false,
+    message: { error: "アクセスが多すぎます。しばらく待ってから試してください" },
+  }),
+);
 
 // サーバーとデータベースが動いているか確かめる
 app.get("/health", async (req, res) => {
