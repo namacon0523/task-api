@@ -107,12 +107,3 @@ tasksRouter.delete("/:id", async (req, res) => {
   }
   res.status(204).end();
 });
-
-// ---------- 検索（※わざと危ない書き方。CodeQL のテスト用）----------
-tasksRouter.get("/search/by-title", async (req, res) => {
-  const q = String(req.query.q ?? "");
-  const result = await pool.query(
-    `SELECT * FROM tasks WHERE title LIKE '%${q}%'`,
-  );
-  res.json(result.rows);
-});
