@@ -1426,9 +1426,9 @@ Copy-Item $HOME\task-api\.env secrets\task-api.env
 ```powershell
 code $HOME\ci-cd-tool\.env
 ```
-次の3つを、task-api 用にします（ほかの行はそのまま）。
+次の3つを、task-api 用にします（ほかの行はそのまま）。Windows の CI ツールでは、`REPO_URL` は HTTPS の形にします。
 ```
-REPO_URL=git@github.com:<GitHubユーザー名>/task-api.git
+REPO_URL=https://github.com/<GitHubユーザー名>/task-api.git
 BRANCH=main
 APP_ENV_FILE=secrets/task-api.env
 ```
