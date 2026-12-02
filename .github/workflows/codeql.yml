@@ -1,0 +1,37 @@
+# コードスキャン（CodeQL）
+# ② すべてのブランチへの push、③ main 向けのプルリクエスト、毎週1回の定期検査で動く
+# （main への push でも動かす。main の結果が「比べる元」になり、Security タブの一覧が正しくなるため）
+name: CodeQL
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 18 * * 0" # 毎週月曜 3:00（日本時間）
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (javascript-typescript)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write # 検査結果を GitHub に登録するため
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: CodeQL を準備する
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: javascript-typescript
+          build-mode: none # JavaScript / TypeScript はビルドしなくても検査できる
+
+      - name: CodeQL で検査する
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:javascript-typescript"

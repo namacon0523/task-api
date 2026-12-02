@@ -1,23 +1,8 @@
 import { Router } from "express";
 import { pool } from "./db.js";
+import { parseId, isValidTitle } from "./validate.js";
 
 export const tasksRouter = Router();
-
-// id が「1以上の整数」なら数字を、そうでなければ null を返す
-function parseId(value: string): number | null {
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
-
-// ---------- 入力のチェック ----------
-// title が「1〜200文字の文字列」か確かめる
-function isValidTitle(title: unknown): title is string {
-  return (
-    typeof title === "string" &&
-    title.trim().length > 0 &&
-    title.trim().length <= 200
-  );
-}
 
 // ---------- 一覧：GET /tasks ----------
 tasksRouter.get("/", async (req, res) => {
