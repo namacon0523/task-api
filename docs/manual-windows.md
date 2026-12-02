@@ -6,7 +6,7 @@ TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API �
 
 - 対象：チームのメンバー（Windows）
 - 所要時間：約 2〜3 時間（CodeQL の検査待ちを含む）
-- 最終確認日：2026-12-01（アプリ v1.2 / CI ツール v0.5）
+- 最終確認日：2026-12-02（アプリ v1.2 / CI ツール v0.6）
 - 範囲：PC の上で動かすところまで（A・B）。クラウド（AWS / ROSA）に載せる手順（C）は、作業が終わってから書き足します
 
 > ⚠️ **この Windows 版は、Mac 版を元に Windows 用に書き換えたもので、Windows の実機ではまだ試していません。** TypeScript のコード・`Dockerfile`・`compose.yaml` は Mac 版とまったく同じで、Mac では動作を確認済みです。手順どおりに動かなかったところがあれば、手順書を直してください。
@@ -26,9 +26,10 @@ TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API �
 7. [B1：公開リポジトリを作る](#7-b1公開リポジトリを作る)
 8. [B2：Code Scanning と Dependabot を有効にする](#8-b2code-scanning-と-dependabot-を有効にする)
 9. [B3：スキャンに通ったときだけデプロイする](#9-b3スキャンに通ったときだけデプロイする)
-10. [日常の起動・停止](#10-日常の起動停止)
-11. [動作確認チェックリスト](#11-動作確認チェックリスト)
-12. [トラブルシューティング](#12-トラブルシューティング)
+10. [B4：プルリクエストでテストとイメージスキャン](#10-b4プルリクエストでテストとイメージスキャン)
+11. [日常の起動・停止](#11-日常の起動停止)
+12. [動作確認チェックリスト](#12-動作確認チェックリスト)
+13. [トラブルシューティング](#13-トラブルシューティング)
 
 ---
 
@@ -44,10 +45,13 @@ GitHub ─┬─ CodeQL（GitHub が自動で、コードの弱点を検査）
    ┌────────────────────────────────────────┘
    ↓
 ① コードを取ってくる（＋ アプリ用の .env を置く）
-② テスト用の DB を起動 → npm ci → ビルド → テスト（27件）→ イメージを作る
+② テスト用の DB を起動 → npm ci → ビルド → テスト（27件）→ イメージを作る → イメージスキャン（Trivy）
 ③ コードスキャンの関所：CodeQL の結果を待つ
      ├─ 問題 0 件 → ④ docker compose up -d --wait app（コンテナを入れ替える）→ /health を確認 → ✅
      └─ 問題あり → デプロイしない → ❌
+
+※ B4 から：main へは PR で入れる。PR では ②（テスト・イメージスキャン）までを動かし、
+   ✅ のときだけマージできる。マージ（= main への push）で、上の流れが動く
 ```
 
 ### 動いているもの
@@ -124,7 +128,7 @@ winget install Docker.DockerDesktop
 winget install Microsoft.VisualStudioCode
 winget install Microsoft.PowerShell
 ```
-- ターミナルは、Windows Terminal で **PowerShell 7**（`pwsh`）を開いて使ってください。古い Windows PowerShell 5.1 だと、日本語を API に送ったときに文字化けすることがあります（[12-17](#12-17-api-に送った日本語が文字化けする)）
+- ターミナルは、Windows Terminal で **PowerShell 7**（`pwsh`）を開いて使ってください。古い Windows PowerShell 5.1 だと、日本語を API に送ったときに文字化けすることがあります（[13-17](#13-17-api-に送った日本語が文字化けする)）
 - Docker Desktop は、WSL 2 を使う設定（初期設定のまま）で動かします
 
 ほかに、次のものが必要です。
@@ -222,7 +226,7 @@ npm run dev
 ```
 `タスク管理API 起動: http://localhost:3100` と表示されたら、ブラウザで http://localhost:3100/health を開きます。`{"status":"ok"}` と表示されれば成功です。確認したら `Ctrl + C` で止めます。
 
-> ⚠️ `npm run dev` と `npm start` は、**同じ 3100 番**を使います。前に起動したものを止めずに次を起動すると、新しいコードが動きません（[12-1](#12-1-cannot-post-tasks-の-html-が返る新しいコードが動かない)）。
+> ⚠️ `npm run dev` と `npm start` は、**同じ 3100 番**を使います。前に起動したものを止めずに次を起動すると、新しいコードが動きません（[13-1](#13-1-cannot-post-tasks-の-html-が返る新しいコードが動かない)）。
 
 ---
 
@@ -267,7 +271,7 @@ code .env
 `<自分で決めたパスワード>` を、**2か所とも同じ**パスワードに書き換えて保存します。
 - 英数字だけにする（`@` や `:` などの記号は、`DATABASE_URL` の中で特別な意味を持つため）
 - PC の中だけで使う練習用なので、ふだん使っているパスワードとは別のものにする
-- **`.env.example` の方には、本物のパスワードを書かない**（公開されるファイルです。[12-6](#12-6-envexample-に本物のパスワードを書いてしまった)）
+- **`.env.example` の方には、本物のパスワードを書かない**（公開されるファイルです。[13-6](#13-6-envexample-に本物のパスワードを書いてしまった)）
 
 ### 3-4. `compose.yaml`（db だけの形）
 ```powershell
@@ -1166,7 +1170,7 @@ cd $HOME\task-api
 git init
 git branch -m main
 ```
-`hint: ...` という表示は、ブランチ名についてのおすすめの案内です。エラーではありません（[12-7](#12-7-git-init-で-hint-や-reinitialized-と表示される)）。
+`hint: ...` という表示は、ブランチ名についてのおすすめの案内です。エラーではありません（[13-7](#13-7-git-init-で-hint-や-reinitialized-と表示される)）。
 
 ### 7-2. このリポジトリだけ、メールアドレスを GitHub の noreply アドレスにする
 コミットには、記録した人のメールアドレスが入ります。**公開リポジトリでは、それを誰でも見られます。**
@@ -1211,7 +1215,7 @@ DB の住所が書かれた行を、上げる予定のファイルの中から�
 ```powershell
 git grep --cached -n "postgres://"
 ```
-表示された行のパスワードの部分が、すべて **`<自分で決めたパスワード>`** か **`${POSTGRES_PASSWORD}`** になっていれば OK です。本物のパスワードが見えたら、そのファイルを直して `git add` し直します（[12-6](#12-6-envexample-に本物のパスワードを書いてしまった)）。
+表示された行のパスワードの部分が、すべて **`<自分で決めたパスワード>`** か **`${POSTGRES_PASSWORD}`** になっていれば OK です。本物のパスワードが見えたら、そのファイルを直して `git add` し直します（[13-6](#13-6-envexample-に本物のパスワードを書いてしまった)）。
 
 ### 7-4. コミットして、公開リポジトリを作る
 ```powershell
@@ -1458,7 +1462,7 @@ task-api のリポジトリの「**Settings**」→「**Webhooks**」→「**Add
 cd $HOME\ci-cd-tool
 npm run trigger
 ```
-> ⚠️ `npm run server` と `npm run trigger` は、**CI ツール（ci-cd-tool）のフォルダ**で実行します。task-api のフォルダで実行すると `Missing script` になります（[12-10](#12-10-npm-error-missing-script-trigger)）。
+> ⚠️ `npm run server` と `npm run trigger` は、**CI ツール（ci-cd-tool）のフォルダ**で実行します。task-api のフォルダで実行すると `Missing script` になります（[13-10](#13-10-npm-error-missing-script-trigger)）。
 
 ターミナル1に、次の順で表示されれば成功です。
 ```
@@ -1545,7 +1549,215 @@ git push
 
 ---
 
-## 10. 日常の起動・停止
+## 10. B4：プルリクエストでテストとイメージスキャン
+
+`main` に入れる**前に**、プルリクエスト（PR）で **テスト（Vitest）** と **コンテナのイメージスキャン（Trivy）** を動かします。✅ が付かない PR はマージできないようにします。
+
+```
+開発者: ブランチを push → main 向けの PR を作る
+   ↓
+CI ツール：テスト（27件）→ イメージを作る → イメージスキャン（Trivy）
+   ├─ 全部通った → PR に ✅ → マージできる → マージ（= main への push）→ 今までどおりデプロイ
+   └─ どれか失敗 → PR に ❌ → マージできない
+```
+
+| 手順 | 作業する場所 | 内容 |
+|---|---|---|
+| 10-1 | ci-cd-tool | CI ツールを v0.6 にする（PR を受け取れるようにする） |
+| 10-2 | GitHub | Webhook に「Pull requests」を足し、`main` を守るルールを作る |
+| 10-3 | task-api | 今のイメージをスキャンして、弱点を見てみる |
+| 10-4 | task-api | ブランチで直して PR を作る → ✅ → マージ → デプロイ |
+| 10-5 | task-api | わざと失敗する PR で、マージできないことを確かめる |
+
+> 💡 **イメージスキャンとは**：コンテナのイメージに入っている部品（OS の部品や npm の部品）に、知られている弱点（CVE）がないかを調べることです。CodeQL は「自分で書いたコード」を調べ、イメージスキャンは「元にしたイメージや部品」を調べます。役割が違うので、両方使います。
+>
+> 💡 **Trivy を使う理由**：無料で、アカウントも要らないためです。有料のスキャナー（Sysdig CLI Scanner など）を使う場合も、10-4 の `pipeline.yaml` の1行を替えるだけです。
+
+### 10-1. CI ツールを v0.6 にする（ci-cd-tool）
+ci-cd-tool の手順書（`docs/manual-windows.md`）の **8章（8-1・8-2）** のとおりに `src/server.ts` を変えて、CI サーバーを起動し直します。
+
+> ⚠️ **フォーク（他人のコピー）からの PR は、CI ツールが動かしません。** このリポジトリは公開なので、誰でも PR を作れます。CI ツールは自分の PC で、パスワードの入った `.env` を置いて動くため、知らない人のコードを動かすと危ないからです。チームのメンバーには、リポジトリの「Settings」→「Collaborators」で書き込み権限を付け、**同じリポジトリにブランチを push して** PR を作ってもらいます。
+
+### 10-2. GitHub の設定
+**① Webhook に「Pull requests」を足す**
+
+task-api の「**Settings**」→「**Webhooks**」→ 9-3 で作った Webhook の「**Edit**」を開き、「**Let me select individual events.**」を選んで、**Pushes** と **Pull requests** の両方にチェックを入れ、「**Update webhook**」を押します。
+
+**② `main` を守るルール（ルールセット）を作る**
+
+「**Settings**」→「**Rules**」→「**Rulesets**」→「**New ruleset**」→「**New branch ruleset**」で、次のように設定して「**Create**」を押します。
+
+| 項目 | 設定 |
+|---|---|
+| Ruleset Name | `main を守る` |
+| Enforcement status | **Active** |
+| Target branches | 「**Add target**」→「**Include default branch**」 |
+| Restrict deletions | ✅（最初から付いている） |
+| Block force pushes | ✅（最初から付いている） |
+| Require a pull request before merging | ✅。Required approvals は **0**（1人のときは、自分の PR を自分で承認できないため。メンバーが増えたら 1 にする） |
+| Require status checks to pass | ✅。「**Add checks**」で `ci-cd-tool` を選ぶ |
+
+この後は、`main` に直接 push できなくなります（`GH013: Repository rule violations` で断られる）。**この手順書の直しも含めて、変更はいつも「ブランチ → PR → ✅ → マージ」で入れます。**
+
+### 10-3. 今のイメージをスキャンしてみる
+6章で作ったイメージ（`task-api-app`）を、Trivy で調べます。Trivy は PC に入れず、コンテナで動かします。
+```powershell
+cd $HOME\task-api
+docker compose build app
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/ public.ecr.aws/aquasecurity/trivy:0.77.0 image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed task-api-app
+```
+初回は、弱点のデータベースを取ってくるので 3 分ほどかかります（2 回目からは `trivy-cache` に取っておいたものを使うので速い）。
+
+最初に、調べたもの全部の一覧（Report Summary）が出て、その後に見つかった弱点の表が出ます。2026-12-02 に試したときは、次の **5 件**が見つかりました（弱点は毎日新しく見つかるので、件数や中身は日によって変わります）。
+```
+task-api-app (alpine 3.24.4)
+Total: 4 (HIGH: 4, CRITICAL: 0)
+│  Library   │  Vulnerability  │ Severity │ Status │ Installed Version │ Fixed Version │
+│ libcrypto3 │ CVE-2026-107494 │ HIGH     │ fixed  │ 3.5.9-r0          │ 3.5.10-r0     │
+│ ...（libssl3 も同じ）
+
+Node.js (node-pkg)
+Total: 1 (HIGH: 1, CRITICAL: 0)
+│ tar (package.json) │ CVE-2026-140252 │ HIGH │ fixed │ 7.5.22 │ 8.0.0 │
+```
+
+| 見つかったもの | どこにあるか | 直し方 |
+|---|---|---|
+| `libcrypto3` / `libssl3`（OpenSSL） | 元にしたイメージ（Node.js 24 の Alpine）の OS の部品 | `apk upgrade` で最新にする |
+| `tar` | イメージに最初から入っている **npm の中**の部品（`/usr/local/lib/node_modules/npm/...`） | アプリを動かすのに npm は使わないので、npm ごと消す |
+
+**自分で書いたコードや、`package.json` に書いた部品（express など）には、弱点はありません。** 見つかったのは、元にしたイメージの部品です。
+
+| 部分 | 意味 |
+|---|---|
+| `-v /var/run/docker.sock:...` | PC の Docker にあるイメージを、Trivy から見えるようにする |
+| `-v trivy-cache:/root/.cache/` | 弱点のデータベースを取っておく |
+| `--severity HIGH,CRITICAL` | 深刻度が高いものだけを数える |
+| `--ignore-unfixed` | 直った版がまだないものは数えない（直せないもので止まらないように） |
+| `--exit-code 1` | 1 件でも見つかったら、終了コード 1（失敗）にする |
+
+最後に `echo $LASTEXITCODE` を実行すると `1` と表示されます。パイプラインに入れると、ここで止まるということです。
+
+### 10-4. ブランチで直して PR を作る
+**① ブランチを作る**
+```powershell
+cd $HOME\task-api
+git switch main
+git pull
+git switch -c image-scan
+```
+
+**② `Dockerfile` を直す**
+```powershell
+code $HOME\task-api\Dockerfile
+```
+後半（2段目）の `RUN npm ci --omit=dev && npm cache clean --force` の行の**下**に足します。
+```dockerfile
+
+# OS の部品を最新にして、動かすのに使わない npm を消す（イメージスキャンで見つかる弱点を減らす）
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+```
+> ⚠️ 必ず `npm ci --omit=dev` の**後**に置きます。先に npm を消すと、部品を入れられなくなります。アプリは `node dist/index.js` で動くので、npm がなくても動きます。
+
+作り直して、もう一度スキャンします（10-3 の `docker compose build app` と `docker run ...` をもう一度実行）。一覧（Report Summary）の Vulnerabilities がすべて `0` で、`Total:` の行が出ずに終わり、`echo $LASTEXITCODE` が `0` なら OK です。
+
+**③ `pipeline.yaml` にイメージスキャンを足す**
+```powershell
+code $HOME\task-api\pipeline.yaml
+```
+`docker compose build app` のステップの**下**に足します。
+```yaml
+
+  - name: イメージスキャン（Trivy）
+    run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/ public.ecr.aws/aquasecurity/trivy:0.77.0 image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed task-api-app
+```
+テスト（`npm test`）は、9-1 で入れてあるステップがそのまま PR でも動きます。
+
+**④ push して PR を作る**
+```powershell
+git add Dockerfile pipeline.yaml
+git commit -m "イメージスキャン（Trivy）を追加し、イメージの弱点を直す"
+git push -u origin image-scan
+gh pr create --base main --title "イメージスキャン（Trivy）を追加" --body "Dockerfile の弱点を直し、pipeline に Trivy を追加"
+```
+> 💡 `gh` を使わない場合は、push の後に GitHub のリポジトリの画面に出る「**Compare & pull request**」を押して、PR を作ります。
+
+CI ツールのターミナル1に、次のように表示されます。**コードスキャンの関所とデプロイは動きません**（PR はマージする前の確認だけ）。
+```
+📩 PR #1 を受け取りました: 1a2b3c4
+🚀 CI 開始: 1a2b3c4 PR #1 イメージスキャン（Trivy）を追加
+...
+      Tests  27 passed (27)
+...
+=== パイプライン完了 ✅ ===
+```
+PR の画面に `ci-cd-tool` ✅「テスト・イメージスキャン成功（PR）」が付き、「**Merge pull request**」が押せるようになります。
+
+**⑤ マージする**
+```powershell
+gh pr merge 1 --merge --delete-branch
+git switch main
+git pull
+```
+（PR の画面で「**Merge pull request**」→「**Confirm merge**」を押しても同じです。）
+
+マージは `main` への push として届くので、今までどおり テスト → イメージスキャン → コードスキャンの関所 → デプロイ と進み、`main` のコミットに ✅「ビルド・デプロイ成功」が付きます。新しいイメージに npm が残っていないことも確かめます。
+```powershell
+docker compose exec app sh -c "command -v npm || echo no-npm"
+```
+`no-npm` と表示されれば OK です。
+
+### 10-5. わざと失敗する PR で、マージできないことを確かめる
+2つ試します。どちらも、確かめたら**マージせずに閉じます**。
+
+**① テストが失敗する PR**
+```powershell
+git switch -c try-fail-test
+```
+`test/tasks.test.ts` の、最初の `expect(res.status).toBe(200);` を `toBe(418)` に変えて保存し、push して PR を作ります。
+```powershell
+git add test/tasks.test.ts
+git commit -m "確認用：わざとテストを失敗させる（マージしない）"
+git push -u origin try-fail-test
+gh pr create --base main --title "【確認用・マージしない】テストが失敗する PR" --body "確認後に閉じます"
+git switch main
+```
+
+**② イメージスキャンで止まる PR**
+```powershell
+git switch -c try-fail-scan
+```
+`Dockerfile` から、10-4 ②で足した4行（コメント・`RUN apk upgrade ...`・`&& rm -rf ...`・空行）を消して保存し、push して PR を作ります。
+```powershell
+git add Dockerfile
+git commit -m "確認用：イメージの弱点の直しを外す（マージしない）"
+git push -u origin try-fail-scan
+gh pr create --base main --title "【確認用・マージしない】イメージスキャンで止まる PR" --body "確認後に閉じます"
+git switch main
+```
+
+**結果を確かめる**
+
+| PR | CI の結果 | マージ |
+|---|---|---|
+| ① テストが失敗する | ❌「パイプラインが失敗」（`npm test` で止まる） | ボタンが押せない |
+| ② イメージスキャンで止まる | ❌「パイプラインが失敗」（Trivy で弱点が見つかって止まる） | ボタンが押せない |
+
+`gh pr merge <PR の番号> --merge` を実行しても、`the base branch policy prohibits the merge` と断られます。
+
+**後片付け**
+```powershell
+gh pr close <①の番号> --delete-branch
+gh pr close <②の番号> --delete-branch
+git branch -D try-fail-test try-fail-scan
+docker compose build app
+```
+最後の `docker compose build app` は、②の CI で手元の `task-api-app` のイメージが**弱点のある版で上書きされている**ので、`main` の内容で作り直すためです（動いているコンテナは入れ替わっていないので、アプリはそのまま動いています）。
+
+---
+
+## 11. 日常の起動・停止
 
 ### アプリ（task-api）
 | やりたいこと | コマンド（`$HOME\task-api` で実行） |
@@ -1566,11 +1778,11 @@ git push
 | 1 | `cd $HOME\ci-cd-tool` → `npm run server` |
 | 2 | `cd $HOME\ci-cd-tool` → `npx smee -u https://smee.io/<チャンネルID> -t http://localhost:4000/webhook` |
 
-止めるときは、どちらも `Ctrl + C` です。止めている間に push したものは、後で GitHub の Webhook の「Recent Deliveries」→「Redeliver」で送り直せます。
+PR のチェックにも、この2つが必要です。止めるときは、どちらも `Ctrl + C` です。止めている間に push したものは、後で GitHub の Webhook の「Recent Deliveries」→「Redeliver」で送り直せます。
 
 ---
 
-## 11. 動作確認チェックリスト
+## 12. 動作確認チェックリスト
 - [ ] `docker compose ps` で、`app` と `db` が `Up ... (healthy)`
 - [ ] `/health` が `{"status":"ok","db":"ok"}` を返す
 - [ ] タスクの登録・一覧・1件取得・更新・削除ができる
@@ -1583,13 +1795,18 @@ git push
 - [ ] Dependabot alerts と security updates が有効
 - [ ] 安全な変更を push すると、テスト → スキャンの確認 → デプロイまで進み、コミットに ✅ が付く
 - [ ] 危ないコードを push すると、テストは通るのに関所で止まり、デプロイされず、コミットに ❌ が付く
+- [ ] （B4）Trivy のスキャンで、弱点が 0 件（終了コード 0）。イメージに npm が入っていない
+- [ ] （B4）`main` 向けの PR に ✅「テスト・イメージスキャン成功（PR）」が付き、PR ではデプロイされない
+- [ ] （B4）テストが失敗する PR・イメージに弱点がある PR は ❌ になり、マージできない
+- [ ] （B4）PR をマージすると、デプロイまで進み、`main` のコミットに ✅ が付く
+- [ ] （B4）`main` に直接 push すると `GH013` で断られる
 
 ---
 
-## 12. トラブルシューティング
-12-1〜12-13 は、構築中に実際に起きた問題とその対処です。12-14 以降は、起きやすい問題です。
+## 13. トラブルシューティング
+13-1〜13-13 は、構築中に実際に起きた問題とその対処です。13-14〜13-20 は、起きやすい問題です。13-21 以降は、B4（プルリクエスト・イメージスキャン）に関する問題です。
 
-### 12-1. `Cannot POST /tasks` の HTML が返る（新しいコードが動かない）
+### 13-1. `Cannot POST /tasks` の HTML が返る（新しいコードが動かない）
 - 症状：`curl` などで `/tasks` を呼ぶと、JSON ではなく `<pre>Cannot POST /tasks</pre>` という HTML が返る。`npm run dev` のターミナルに `EADDRINUSE` と出ている
 - 原因：前に起動した古いサーバー（A1 の `npm start` など）が、3100 番を使ったまま残っている。新しいコードは起動に失敗していて、通知は古いサーバーに届いている
 - 対処：古いサーバーを `Ctrl + C` で止める。どこで動いているか分からないときは、次のように探して止める
@@ -1599,83 +1816,103 @@ git push
   ```
   A5 の後は、`app` のコンテナが 3100 番を使っていることもある（`docker compose stop app` で止める）
 
-### 12-2. `unauthorized: incorrect username or password`（イメージが取ってこられない）
+### 13-2. `unauthorized: incorrect username or password`（イメージが取ってこられない）
 - 原因：Docker に、古い Docker Hub のログイン情報が残っている
 - 対処：この手順書は Amazon ECR Public（`public.ecr.aws/...`）のイメージを使うので、ふつうは起きない。`image:` を `postgres:17-alpine` のように Docker Hub の書き方に変えた場合は、`docker logout` を実行する
 
-### 12-3. `unauthorized: email must be verified before using account`
+### 13-3. `unauthorized: email must be verified before using account`
 - 原因：Docker Hub のアカウントの、メールアドレスの確認が終わっていない。確認した後も、PC の Docker が確認前のログイン情報を持っていると、同じエラーになる
 - 対処：確認メールのリンクを押してから、`docker logout` → `docker login` でログインし直す。または ECR Public のイメージを使う（この手順書のまま）
 
-### 12-4. `npm test` で `28P01`（`auth_failed`）になる
+### 13-4. `npm test` で `28P01`（`auth_failed`）になる
 - 症状：`Serialized Error: { ... code: '28P01', ... routine: 'auth_failed' }`、`Tests  no tests`
 - 原因：`.env` の `TEST_DATABASE_URL` のパスワードが違う。よくあるのは、`<自分で決めたパスワード>` のまま、または消しただけで**空っぽ**（`taskapp:@localhost`）
 - 対処：`TEST_DATABASE_URL` の行を消し、`DATABASE_URL` の行をコピーして、先頭を `TEST_DATABASE_URL=` に、最後の `/taskdb` を `/taskdb_test` に変える
 
-### 12-5. 送ったリクエストが、思ったのと違う結果になる
+### 13-5. 送ったリクエストが、思ったのと違う結果になる
 - 原因：VS Code でファイルを**保存していない**（タブに `●` が付いている）。または、別のフォルダの同じ名前のファイル（ci-cd-tool の `tsconfig.json` など）を開いて書き換えている
 - 対処：タブの `●` が消えるまで保存する。タブにマウスを乗せて、どのフォルダのファイルか確かめる
 
-### 12-6. `.env.example` に本物のパスワードを書いてしまった
+### 13-6. `.env.example` に本物のパスワードを書いてしまった
 - 原因：`.env` を直すときに、`.env.example` にも同じように本物のパスワードを入れてしまった
 - 対処（**push する前に気づいた場合**）：`.env.example` を `<自分で決めたパスワード>` に戻して保存し、`git add .env.example` でもう一度選び直す（`git add` は、実行したときの中身を記録するため）
 - 対処（**push した後に気づいた場合**）：もう公開されたものとして扱う。ファイルを直して push するだけでは、**履歴に残る**。そのパスワードは二度と使わず、`.env` と DB のパスワードを変える（DB のデータを消してよければ、`docker compose down -v` で作り直すのが簡単）
 
-### 12-7. `git init` で hint や Reinitialized と表示される
+### 13-7. `git init` で hint や Reinitialized と表示される
 - `hint: ...`：最初のブランチ名についての案内。エラーではない。`git branch -m main` で `main` にする
 - `Reinitialized existing Git repository`：`git init` を2回実行した。コミット前なら問題ない
 
-### 12-8. `push declined due to email privacy restrictions`（`GH007`）
+### 13-8. `push declined due to email privacy restrictions`（`GH007`）
 - 原因：GitHub でメールアドレスを非公開にしているのに、コミットに本物のアドレスが入っている
 - 対処：7-2 のとおり noreply アドレスを設定し、`git commit --amend --reset-author --no-edit` で直前のコミットのアドレスを直してから、もう一度 push する
 
-### 12-9. CodeQL で `Missing rate limiting` が出る
+### 13-9. CodeQL で `Missing rate limiting` が出る
 - 原因：DB を使う入口に、アクセス回数の制限がない
 - 対処：8-5 のとおり、`express-rate-limit` を入れる。push して再検査が終わると、指摘は自動で Closed になる
 
-### 12-10. `npm error Missing script: "trigger"`
+### 13-10. `npm error Missing script: "trigger"`
 - 原因：task-api のフォルダで `npm run trigger`（または `npm run server`）を実行した。これらは CI ツールのコマンド
 - 対処：`cd $HOME\ci-cd-tool` してから実行する。アプリの作業（`npm test`・`docker compose`・`git push`）は task-api のフォルダで行う
 
-### 12-11. push しても CI が動かない
+### 13-11. push しても CI が動かない
 - 原因：smee-client（または CI サーバー）が止まっている。GitHub の Webhook の「Recent Deliveries」では `200` でも、smee.io から先に届いていない
 - 対処：ターミナル1・2を起動してから、Webhook の「Recent Deliveries」で、その配信の「**Redeliver**」を押す
 
-### 12-12. CI の「テスト用のデータベースを起動」で失敗する
+### 13-12. CI の「テスト用のデータベースを起動」で失敗する
 - 症状：`POSTGRES_PASSWORD` などが空だという表示（`The "POSTGRES_PASSWORD" variable is not set`）が出て、DB が起動しない
 - 原因：CI の作業場所に `.env` がない（GitHub には `.env` を上げていないため）
 - 対処：9-2 のとおり、`secrets/task-api.env` を置いて、CI ツールの `.env` に `APP_ENV_FILE=secrets/task-api.env` を書き、CI サーバーを起動し直す
 
-### 12-13. 関所で `⏳ CodeQL の検査を待っています` が長く続く
+### 13-13. 関所で `⏳ CodeQL の検査を待っています` が長く続く
 - 原因：push の直後は、CodeQL の検査が終わるまで 1〜3 分かかる。これはふつうの動き
 - 対処：待つ。15 分（`SCAN_TIMEOUT_SEC`）を過ぎると、確かめられなかったものとして止まる。「Actions」タブで「CodeQL」が動いているかも確かめる
 
-### 12-14. `docker compose up` で `port is already allocated`（5432 番）
+### 13-14. `docker compose up` で `port is already allocated`（5432 番）
 - 原因：PC に、別の PostgreSQL（Homebrew などで入れたものや、ほかのプロジェクトのコンテナ）が動いていて、5432 番を使っている
 - 対処：そちらを止める。止められない場合は、`compose.yaml` の `"127.0.0.1:5432:5432"` を `"127.0.0.1:5433:5432"` に変え、`.env` の `DATABASE_URL` と `TEST_DATABASE_URL` の `localhost:5432` を `localhost:5433` に変える
 
-### 12-15. `app` が `unhealthy` になる・すぐ止まる
+### 13-15. `app` が `unhealthy` になる・すぐ止まる
 - 対処：`docker compose logs app` でログを見る
   - `❌ DATABASE_URL が設定されていません` / `password authentication failed`：`.env` の `POSTGRES_*` の値を確かめる
   - `ECONNREFUSED 127.0.0.1:5432`：コンテナの中から `localhost` につなごうとしている。`compose.yaml` の `app` の `DATABASE_URL` が `@db:5432` になっているか確かめる
   - DB のパスワードを後から変えた場合：PostgreSQL は、**最初に起動したときの**パスワードを覚えている。データを消してよければ `docker compose down -v` で作り直す
 
-### 12-16. `docker compose exec db psql ...` で `service "db" is not running`
+### 13-16. `docker compose exec db psql ...` で `service "db" is not running`
 - 原因：DB のコンテナが止まっている、または task-api 以外のフォルダで実行している
 - 対処：`cd $HOME\task-api` → `docker compose up -d db` してから実行する
 
-### 12-17. API に送った日本語が文字化けする
+### 13-17. API に送った日本語が文字化けする
 - 原因：Windows PowerShell 5.1 の `Invoke-RestMethod` は、本文を UTF-8 で送らないことがある
 - 対処：PowerShell 7（`pwsh`）を使う。`-ContentType "application/json; charset=utf-8"` を付ける
 
-### 12-18. `curl -X POST ...` で `パラメーター名 'X' に一致するパラメーターが見つかりません`
+### 13-18. `curl -X POST ...` で `パラメーター名 'X' に一致するパラメーターが見つかりません`
 - 原因：PowerShell では、`curl` が `Invoke-WebRequest` の別名になっている
 - 対処：この手順書のとおり `Invoke-RestMethod` を使う。`curl.exe` を使うこともできるが、JSON の `"` の書き方が PowerShell の版によって変わるので、おすすめしない
 
-### 12-19. `npm` で「このシステムではスクリプトの実行が無効になっている」と出る
+### 13-19. `npm` で「このシステムではスクリプトの実行が無効になっている」と出る
 - 原因：PowerShell の実行ポリシーで、`npm.ps1` が止められている
 - 対処：`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` を1回実行する
 
-### 12-20. `docker` で `error during connect` / `The system cannot find the file specified`
+### 13-20. `docker` で `error during connect` / `The system cannot find the file specified`
 - 原因：Docker Desktop が起動していない
 - 対処：Docker Desktop を起動し、左下が「Engine running」になってから実行する
+
+### 13-21. `git push` が `GH013: Repository rule violations found for refs/heads/main` で断られる
+- 原因：10-2 のルールで、`main` への直接の push を禁止しているため（正しい動き）
+- 対処：ブランチを作って push し、PR を作る。間違えて `main` でコミットしてしまった場合は、`git switch -c <ブランチ名>` でそのままブランチを作って push し、`main` は `git switch main` → `git reset --hard origin/main` で元に戻す
+
+### 13-22. PR を作っても CI が動かない / PR の ✅ が付かずマージできない
+- 原因：Webhook で「Pull requests」を選んでいない。CI ツールが v0.6 になっていない（ターミナル1に `⏭ pull_request イベントなので無視します` と出る）。CI サーバーか smee-client が止まっていた
+- 対処：10-1・10-2 を見直す。直したら、PR に新しいコミットを push するか、PR を「Close pull request」→「Reopen pull request」で開き直すと、もう一度通知が届く
+
+### 13-23. ターミナル1に `🚫 フォークからの PR #N は、安全のため実行しません`
+- 原因：フォーク（他人のコピー）から作られた PR。安全のため、わざと動かさない
+- 対処：メンバーには書き込み権限を付け、同じリポジトリのブランチから PR を作ってもらう（10-1）
+
+### 13-24. イメージスキャン（Trivy）のステップで失敗する
+- 原因：イメージに、深刻度が高く、直った版がある弱点が見つかった。`Dockerfile` を変えていなくても、**新しい弱点が見つかると、ある日から失敗する**ことがある
+- 対処：ターミナル1の表で、`Library`（部品）と `Fixed Version`（直った版）を見る。OS の部品なら `apk upgrade` が入っているか、npm の部品なら npm を消しているか確かめる（10-4 ②）。元にしたイメージ（`node:24-alpine`）が新しくなっていれば、`docker compose build --pull app` で取り直す
+
+### 13-25. イメージスキャンのステップが、なかなか終わらない
+- 原因：初回は弱点のデータベースを取ってくるので、3 分ほどかかる（正常）
+- 対処：待つ。毎回遅い場合は、`-v trivy-cache:/root/.cache/` を書き忘れていないか確かめる
