@@ -16,6 +16,9 @@ steps:
   - name: コンテナのイメージを作る
     run: docker compose build app
 
+  - name: イメージスキャン（Trivy）
+    run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/ public.ecr.aws/aquasecurity/trivy:0.77.0 image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed task-api-app
+
 scan:
   codeql: true
 
