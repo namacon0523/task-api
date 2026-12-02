@@ -2,11 +2,11 @@
 
 > Windows の人は [manual-windows.md](manual-windows.md) を見てください。
 
-TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API を、**Docker のコンテナで動かし**、GitHub の **Code Scanning（CodeQL）で問題が 0 件のときだけ自動でデプロイする**ところまでを作る手順です。上から順に実行すれば、同じ環境を再現できます。
+TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API を、**Docker のコンテナで動かし**、**GitHub Actions** で単体テスト・機能テスト・コードスキャン（CodeQL）・イメージスキャン（Trivy）を自動で動かすところまでを作る手順です。上から順に実行すれば、同じ環境を再現できます。
 
 - 対象：チームのメンバー（Mac）
 - 所要時間：約 2〜3 時間（CodeQL の検査待ちを含む）
-- 最終確認日：2026-12-02（アプリ v1.2 / CI ツール v0.6）
+- 最終確認日：2026-12-02（アプリ v1.2 / CI は GitHub Actions）
 - 範囲：PC の上で動かすところまで（A・B）。クラウド（AWS / ROSA）に載せる手順（C）は、作業が終わってから書き足します
 
 > ⚠️ このリポジトリは**公開**です。手順の中の `<GitHubユーザー名>` や `<自分で決めたパスワード>` のような `<...>` は、自分の値に置き換えてください。**本物のパスワードやトークンを、このリポジトリのファイルに書かないでください。**
@@ -23,9 +23,9 @@ TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API �
 6. [A5：アプリもコンテナで動かす](#6-a5アプリもコンテナで動かす)
 7. [B1：公開リポジトリを作る](#7-b1公開リポジトリを作る)
 8. [B2：Code Scanning と Dependabot を有効にする](#8-b2code-scanning-と-dependabot-を有効にする)
-9. [B3：スキャンに通ったときだけデプロイする](#9-b3スキャンに通ったときだけデプロイする)
-10. [B4：プルリクエストでテストとイメージスキャン](#10-b4プルリクエストでテストとイメージスキャン)
-11. [日常の起動・停止](#11-日常の起動停止)
+9. [B3：テストを分けて、GitHub Actions で動かす（CI）](#9-b3テストを分けてgithub-actions-で動かすci)
+10. [B4：CodeQL とタグ付け（リリース）](#10-b4codeql-とタグ付けリリース)
+11. [日常の作業](#11-日常の作業)
 12. [動作確認チェックリスト](#12-動作確認チェックリスト)
 13. [トラブルシューティング](#13-トラブルシューティング)
 
@@ -35,21 +35,19 @@ TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API �
 
 ### 全体の流れ
 ```
-開発者: git push
-   ↓
-GitHub ─┬─ CodeQL（GitHub が自動で、コードの弱点を検査）
-        └─ Webhook ──▶ smee.io（中継）──▶ CI ツール（PC の localhost:4000）
-                                            │
-   ┌────────────────────────────────────────┘
-   ↓
-① コードを取ってくる（＋ アプリ用の .env を置く）
-② テスト用の DB を起動 → npm ci → ビルド → テスト（27件）→ イメージを作る → イメージスキャン（Trivy）
-③ コードスキャンの関所：CodeQL の結果を待つ
-     ├─ 問題 0 件 → ④ docker compose up -d --wait app（コンテナを入れ替える）→ /health を確認 → ✅
-     └─ 問題あり → デプロイしない → ❌
-
-※ B4 から：main へは PR で入れる。PR では ②（テスト・イメージスキャン）までを動かし、
-   ✅ のときだけマージできる。マージ（= main への push）で、上の流れが動く
+① ローカル：feature ブランチで直す → npm run test:unit（単体テスト）
+   ↓ git push
+② GitHub Actions：単体テスト・機能テスト（テスト用 DB つき）＋ CodeQL
+   ↓ gh pr create
+③ GitHub Actions：main に仮マージした状態で、単体テスト・機能テスト ＋ CodeQL
+     ├─ 全部 ✅ → マージできる
+     └─ どれか ❌ → マージできない（main を守るルール）
+   ↓ マージ
+④ main：テストは動かさない（CodeQL だけ）
+   ↓ git tag v1.0.0 → git push origin v1.0.0
+⑤ GitHub Actions（Release）：タグの確認 → テスト → イメージ作成 → イメージスキャン（Trivy）
+     └─ 結果を Summary と Security タブに出す（弱点があっても止めない。人が必ず確かめる）
+   ↓（C 章で足す）ECR に登録 → ROSA にデプロイ
 ```
 
 ### 動いているもの
@@ -66,7 +64,6 @@ GitHub ─┬─ CodeQL（GitHub が自動で、コードの弱点を検査）
 |---|---|
 | 3100 | タスク管理 API |
 | 5432 | PostgreSQL |
-| 4000 | CI ツール（Webhook を受ける） |
 
 ### API の一覧
 | メソッドと URL | 内容 | 成功したとき |
@@ -85,18 +82,24 @@ task-api/
 │   ├── index.ts      … サーバーを起動する
 │   ├── app.ts        … アプリ本体（共通の設定、/health、エラーの受け取り）
 │   ├── tasks.ts      … /tasks の入口
+│   ├── validate.ts   … 入力のチェック（単体テストの対象）
 │   ├── db.ts         … データベースへの接続
 │   └── migrate.ts    … テーブルを作る
 ├── db/schema.sql     … テーブルの設計図
 ├── test/
-│   ├── global-setup.ts … テスト用 DB の準備
-│   ├── setup.ts        … テスト用 DB に切り替える
-│   └── tasks.test.ts   … テスト本体
+│   ├── unit/validate.test.ts … 単体テスト（DB を使わない）
+│   └── functional/
+│       ├── global-setup.ts … テスト用 DB の準備
+│       ├── setup.ts        … テスト用 DB に切り替える
+│       └── tasks.test.ts   … 機能テスト（API を通しで確かめる）
+├── .github/workflows/
+│   ├── ci.yml        … 単体テスト・機能テスト（② push / ③ PR）
+│   ├── codeql.yml    … コードスキャン（CodeQL）
+│   └── release.yml   … タグ付け（⑤ テスト → イメージ → Trivy）
 ├── vitest.config.ts
 ├── Dockerfile        … アプリのイメージの作り方
 ├── .dockerignore
 ├── compose.yaml      … app と db をまとめて動かす
-├── pipeline.yaml     … CI ツールへの指示書
 ├── .env.example      … 設定の見本（公開してよい）
 ├── .env              … 自分用の設定（パスワード入り・Git に上げない）
 ├── .gitignore
@@ -124,7 +127,6 @@ brew install --cask docker visual-studio-code
 
 ほかに、次のものが必要です。
 - GitHub のアカウント（`gh auth login` でログイン済み）
-- **自作の CI ツール（ci-cd-tool）v0.5**：9章（B3）で使います。チームの `ci-cd-tool` リポジトリ（非公開）の手順書 `docs/manual-mac.md` の 1〜7章のとおりに作っておいてください
 
 > 💡 **Node.js は、開発（`npm run dev`・`npm test`・VS Code の補完）のために PC に入れます。** アプリを**動かす**ときは、コンテナの中の Node.js を使うので、サーバー（後で使う AWS など）には Docker だけあれば動きます。
 
@@ -194,8 +196,8 @@ app.listen(port, () => {
 
 | 部分 | 意味 |
 |---|---|
-| `port = 3100` | ほかのツール（CI ツールの 4000 など）とぶつからない番号にする |
-| `/health` | サーバーが元気かを確かめる入口。CI ツールのヘルスチェックや、コンテナのヘルスチェックでも使う |
+| `port = 3100` | ほかのツール（Docker Desktop がよく使う 3000 など）とぶつからない番号にする |
+| `/health` | サーバーが元気かを確かめる入口。コンテナのヘルスチェックでも使う |
 | `res.json(...)` | **JSON**（プログラム同士がやり取りしやすいデータの形）で返す。API は基本的に JSON で返す |
 
 ### 2-4. 実行コマンドを登録する
@@ -671,7 +673,7 @@ curl http://localhost:3100/tasks/999
 
 ## 5. A4：自動テストを書く
 
-今まで手で1つずつ確かめていたことを、**コマンド1つで全部確かめられる**ようにします。CI ツールが「テストが通ったときだけデプロイ」するための準備でもあります。
+今まで手で1つずつ確かめていたことを、**コマンド1つで全部確かめられる**ようにします。GitHub Actions で「テストが通ったときだけマージできる」ようにするための準備でもあります（9章）。
 
 | 道具 | 役割 |
 |---|---|
@@ -1333,244 +1335,304 @@ push すると、CodeQL が自動でもう一度検査します。「Actions」�
 ```
 push → CodeQL が検査 → 6件の指摘 → 直して push → CodeQL が再検査 → 0件、指摘は自動で「解決済み」に
 ```
-ここまでは、**人が結果を見て直す**段階です。次の B3 で、これを**自動の関所**にします。
+ここまでは、**人が結果を見て直す**段階です。次の B3・B4 で、テストとコードスキャンを GitHub Actions で自動にし、問題があればマージできないようにします。
 
 ---
 
-## 9. B3：スキャンに通ったときだけデプロイする
+## 9. B3：テストを分けて、GitHub Actions で動かす（CI）
 
-自作の CI ツール（ci-cd-tool v0.5）に、task-api をつなぎます。
+テストとコードスキャンを、**GitHub Actions**（GitHub のサーバーで動く CI）で自動にします。PC を閉じていても動き、結果は PR の画面に ✅ / ❌ で出ます。
 
-| 手順 | 作業する場所 | 内容 |
+### テストを動かすタイミング（この章と 10章で作るもの）
+| # | タイミング | 動くもの | 失敗したとき |
+|---|---|---|---|
+| ① | ローカル（feature ブランチで作業中） | **単体テスト**（`npm run test:unit`） | 止めない。直すまで作業を続けてよい |
+| ② | feature ブランチへの push | **単体テスト・機能テスト**（GitHub Actions）、CodeQL | そのジョブの残りのステップは動かない。push そのものは完了する |
+| ③ | main 向けのプルリクエスト（PR） | **単体テスト・機能テスト**（main に仮マージした状態で）、CodeQL | ❌ があると**マージできない** |
+| ④ | マージ（main への push） | テストは動かさない（③と同じ中身のため）。CodeQL だけ動く | — |
+| ⑤ | タグ付け（`v1.0.0` など） | タグの確認 → テスト → イメージ作成 → **イメージスキャン**（Trivy） | テストが失敗したらイメージを作らない。スキャンで弱点が見つかっても**止めない**（結果を必ず人が見る） |
+
+| テストの種類 | 中身 | データベース |
 |---|---|---|
-| 9-1 | task-api | CI ツールへの指示書 `pipeline.yaml` を作る |
-| 9-2 | ci-cd-tool | 対象を task-api にして、アプリ用の `.env` を渡す |
-| 9-3 | GitHub | task-api の Webhook を登録する |
-| 9-4 | 両方 | 手動の通知で、デプロイまで通す |
-| 9-5 | 両方 | 本物の push で試す。わざと危ないコードを push して、**デプロイされないこと**も確かめる |
+| **単体テスト**（`test/unit/`） | 1つの関数だけを確かめる（例：id や title のチェック） | 使わない。数秒で終わる |
+| **機能テスト**（`test/functional/`） | API を通しで呼んで確かめる（5章で作った 27件） | テスト用の DB を使う |
 
-> 前提：ci-cd-tool の手順書（`docs/manual-mac.md`）の **1〜7章**が終わっていること。7章で、コードスキャンの関所（`scan.ts`）とコンテナ方式のデプロイ（`deploy.run`）が入ります。
-
-### 9-1. `pipeline.yaml` を作る（task-api）
+### 9-1. テストを単体テストと機能テストに分ける
+**① ブランチを作る**
 ```bash
-code ~/Desktop/task-api/pipeline.yaml
+cd ~/Desktop/task-api
+git switch main
+git pull
+git switch -c split-tests
+```
+
+**② 入力のチェックを、別のファイルに分ける**（データベースを使わない部分だけを取り出すと、単体テストができる）
+```bash
+code src/validate.ts
+```
+```ts
+// ---------- 入力のチェック（データベースを使わないので、単体テストができる） ----------
+
+// id が「1以上の整数」なら数字を、そうでなければ null を返す
+export function parseId(value: string): number | null {
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+// title が「1〜200文字の文字列」か確かめる
+export function isValidTitle(title: unknown): title is string {
+  return (
+    typeof title === "string" &&
+    title.trim().length > 0 &&
+    title.trim().length <= 200
+  );
+}
+```
+
+**③ `src/tasks.ts` を直す**
+```bash
+code src/tasks.ts
+```
+- `import { pool } from "./db.js";` の行の**下**に1行足す
+  ```ts
+  import { parseId, isValidTitle } from "./validate.js";
+  ```
+- `// id が「1以上の整数」なら…` から、`isValidTitle` の関数の終わりの `}` までを**消す**（`// ---------- 一覧：GET /tasks ----------` の行は残す）
+
+**④ 今のテストを「機能テスト」のフォルダに移す**
+```bash
+mkdir -p test/unit test/functional
+git mv test/tasks.test.ts test/global-setup.ts test/setup.ts test/functional/
+code test/functional/tasks.test.ts
+```
+上の方の2行を、フォルダが1段深くなった分だけ直します（`../` → `../../`）。
+```ts
+import { app } from "../../src/app.js";
+import { pool } from "../../src/db.js";
+```
+
+**⑤ 単体テストを書く**
+```bash
+code test/unit/validate.test.ts
+```
+```ts
+import { describe, expect, it } from "vitest";
+import { isValidTitle, parseId } from "../../src/validate.js";
+
+describe("parseId（id のチェック）", () => {
+  it("1以上の整数なら、その数を返す", () => {
+    expect(parseId("1")).toBe(1);
+    expect(parseId("42")).toBe(42);
+  });
+
+  it("0 や マイナスなら null", () => {
+    expect(parseId("0")).toBeNull();
+    expect(parseId("-3")).toBeNull();
+  });
+
+  it("小数なら null", () => {
+    expect(parseId("1.5")).toBeNull();
+  });
+
+  it("数字でなければ null", () => {
+    expect(parseId("abc")).toBeNull();
+    expect(parseId("")).toBeNull();
+  });
+});
+
+describe("isValidTitle（title のチェック）", () => {
+  it("1〜200文字の文字列なら true", () => {
+    expect(isValidTitle("牛乳を買う")).toBe(true);
+    expect(isValidTitle("a".repeat(200))).toBe(true);
+  });
+
+  it("空、または空白だけなら false", () => {
+    expect(isValidTitle("")).toBe(false);
+    expect(isValidTitle("   ")).toBe(false);
+  });
+
+  it("201文字以上なら false", () => {
+    expect(isValidTitle("a".repeat(201))).toBe(false);
+  });
+
+  it("前後の空白は数えない", () => {
+    expect(isValidTitle(`  ${"a".repeat(200)}  `)).toBe(true);
+  });
+
+  it("文字列でなければ false", () => {
+    expect(isValidTitle(123)).toBe(false);
+    expect(isValidTitle(null)).toBe(false);
+    expect(isValidTitle(undefined)).toBe(false);
+  });
+});
+```
+
+**⑥ `vitest.config.ts` を書き換える**（中身を全部置き換え）
+```ts
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    projects: [
+      {
+        // 単体テスト：データベースを使わない。すぐ終わる
+        test: {
+          name: "unit",
+          include: ["test/unit/**/*.test.ts"],
+        },
+      },
+      {
+        // 機能テスト：本物のデータベースを使って、API を通しで確かめる
+        test: {
+          name: "functional",
+          include: ["test/functional/**/*.test.ts"],
+          globalSetup: ["./test/functional/global-setup.ts"], // 最初に1回：テスト用DBの準備
+          setupFiles: ["./test/functional/setup.ts"], // 各テストファイルの前：テスト用DBに切り替え
+          fileParallelism: false, // 同じDBを使うので、テストファイルは1つずつ動かす
+        },
+      },
+    ],
+  },
+});
+```
+
+**⑦ `package.json` にコマンドを2つ足す**（`"test": "vitest run",` の行の**下**）
+```json
+    "test:unit": "vitest run --project unit",
+    "test:functional": "vitest run --project functional",
+```
+
+**⑧ 確かめる**
+```bash
+npx tsc --noEmit
+npm run test:unit
+npm test
+```
+| コマンド | 期待する表示 |
+|---|---|
+| `npx tsc --noEmit` | 何も出ない |
+| `npm run test:unit` | `Tests  9 passed (9)`（DB が止まっていても動く） |
+| `npm test` | `Tests  36 passed (36)`（単体 9 ＋ 機能 27。`db` コンテナが動いていること） |
+
+### 9-2. CI のワークフロー `.github/workflows/ci.yml` を作る
+```bash
+mkdir -p .github/workflows
+code .github/workflows/ci.yml
 ```
 ```yaml
-name: task-api
+# ② feature ブランチへの push と、③ main 向けのプルリクエストで動く CI
+# （⑤ タグ付けのときも、release.yml から呼ばれて同じテストが動く）
+# 失敗したら ❌ になり、そのジョブの残りのステップは動かない（push や PR そのものは完了する）
+name: CI
 
-steps:
-  - name: テスト用のデータベースを起動
-    run: docker compose up -d --wait db
+on:
+  push:
+    branches-ignore: [main] # main への push（マージ）では動かさない（③と同じ中身のため）
+  pull_request:
+    branches: [main] # main に仮マージした状態でテストする
+  workflow_call: # release.yml から呼び出せるようにする
 
-  - name: 部品をインストール
-    run: npm ci
+# このワークフローには、コードを読む権限だけを渡す
+permissions:
+  contents: read
 
-  - name: 型チェックとビルド
-    run: npm run build
+jobs:
+  unit-test:
+    name: 単体テスト
+    runs-on: ubuntu-24.04
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-  - name: テスト
-    run: npm test
+      - name: Node.js を用意する
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
 
-  - name: コンテナのイメージを作る
-    run: docker compose build app
+      - name: 部品をインストール
+        run: npm ci
 
-scan:
-  codeql: true
+      - name: 単体テスト
+        run: npm run test:unit
 
-deploy:
-  run: docker compose up -d --wait app
-  check: http://localhost:3100/health
+  functional-test:
+    name: 機能テスト
+    runs-on: ubuntu-24.04
+    # テスト用の PostgreSQL を、このジョブの間だけ動かす（終わったら消える）
+    services:
+      db:
+        image: public.ecr.aws/docker/library/postgres:17-alpine
+        env:
+          POSTGRES_USER: taskapp
+          # CI の中だけで使い捨てる DB のパスワード（外からはつながらないので、本物の秘密ではない）
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: taskdb
+        ports:
+          - 5432:5432
+        # healthy になるまで待ってから、ステップを始める
+        options: >-
+          --health-cmd "pg_isready -U taskapp -d taskdb"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://taskapp:ci-only-password@localhost:5432/taskdb_test
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Node.js を用意する
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: 部品をインストール
+        run: npm ci
+
+      - name: 型チェックとビルド
+        run: npm run build
+
+      - name: 機能テスト
+        run: npm run test:functional
 ```
 
 | 部分 | 意味 |
 |---|---|
-| `docker compose up -d --wait db` | テストで使う PostgreSQL を起動する。`--wait` で、**healthy になるまで待ってから**次へ進む |
-| `npm ci` | `package-lock.json` のとおりに部品を入れる |
-| `npm run build` | TypeScript を変換する。**型のエラーがあれば、ここで失敗する** |
-| `npm test` | 27 件のテスト。1 件でも失敗すれば止まり、デプロイしない |
-| `docker compose build app` | デプロイ用のイメージを作る（まだ起動はしない） |
-| `scan: codeql: true` | **コードスキャンの関所**を使う。テストが通った後、CodeQL の結果が 0 件のときだけ先へ進む |
-| `deploy.run` | コンテナを入れ替えるコマンド。`--wait` で、新しい `app` が healthy になるまで待つ |
-| `deploy.check` | 最後に、この URL でヘルスチェックをする |
+| `push: branches-ignore: [main]` | ② feature ブランチへの push で動く。main への push（④）では動かない |
+| `pull_request: branches: [main]` | ③ main 向けの PR で動く。GitHub は、**main に仮マージした状態**のコードでテストする |
+| `workflow_call` | ⑤ のタグ付け（10章の `release.yml`）から、同じテストを呼び出せるようにする |
+| `permissions: contents: read` | ワークフローには、コードを読む権限だけを渡す |
+| `uses: ...@3d3c42e...` | 部品（アクション）を、バージョン名ではなく**コミット番号で固定**する。あとで誰かがバージョン名の付け先を差し替えても、書き換えられたものを取り込まない |
+| `services: db` | このジョブの間だけ動く、使い捨ての PostgreSQL。`.env` がなくても機能テストが動く |
+| `POSTGRES_PASSWORD: ci-only-password` | CI の中だけの使い捨てのパスワード。外からはつながらないので、本物の秘密ではない（**自分の `.env` のパスワードは書かない**） |
+| ジョブが2つ | 「単体テスト」と「機能テスト」は**同時に**動く。どちらかが ❌ なら、PR はマージできない（9-4） |
 
-GitHub に上げます。
+> 💡 9-1 で作った `test/functional/global-setup.ts` と `setup.ts` は、`.env` がなければ環境変数（`TEST_DATABASE_URL`）を使う作りになっているので、そのまま CI で動きます。
+
+### 9-3. push して PR を作り、結果を見る
 ```bash
-cd ~/Desktop/task-api
-git add pipeline.yaml
-git commit -m "CI ツール用の指示書（pipeline.yaml）を追加"
-git push
+git add -A .github src test vitest.config.ts package.json
+git commit -m "単体テストと機能テストを分け、GitHub Actions の CI を追加"
+git push -u origin split-tests
+gh pr create --base main --title "単体テストと機能テストを分け、CI を追加" --body "単体テストと機能テストを GitHub Actions で動かす"
 ```
 
-### 9-2. CI ツールの設定（ci-cd-tool）
-**① アプリ用の `.env` を置く**
-
-GitHub には `.env` がないので、CI の作業場所ではテスト用の DB を起動できません。CI ツールの側に置いておき、実行のたびにコピーしてもらいます。
-```bash
-cd ~/Desktop/ci-cd-tool
-mkdir secrets
-cp ~/Desktop/task-api/.env secrets/task-api.env
-```
-
-**② CI ツールの `.env` を変える**
-```bash
-code ~/Desktop/ci-cd-tool/.env
-```
-次の3つを、task-api 用にします（ほかの行はそのまま）。
-```
-REPO_URL=git@github.com:<GitHubユーザー名>/task-api.git
-BRANCH=main
-APP_ENV_FILE=secrets/task-api.env
-```
-`GITHUB_TOKEN` が入っていることも確かめます（関所が CodeQL の結果を問い合わせるのに使います。空なら `gh auth token` で表示して入れます）。
-
-### 9-3. task-api の Webhook を登録する（GitHub）
-task-api のリポジトリの「**Settings**」→「**Webhooks**」→「**Add webhook**」で、次のように入れて「**Add webhook**」を押します。
-
-| 項目 | 入れるもの |
+push（②）と PR（③）の両方で CI が動きます。ターミナルで見るときは、次のコマンドを使います。
+| やりたいこと | コマンド（task-api のフォルダで実行） |
 |---|---|
-| Payload URL | `https://smee.io/<チャンネルID>`（CI ツールで使っている smee.io の URL。新しく作ってもよい） |
-| Content type | `application/json` |
-| Secret | CI ツールの `.env` の `WEBHOOK_SECRET` と同じ値 |
-| Which events would you like to trigger this webhook? | **Just the push event.** |
+| 今動いているものを、終わるまで見張る | `gh run watch`（いくつかあるときは、矢印キーで選んで Enter） |
+| 最近の実行の一覧 | `gh run list` |
+| 結果（ジョブとステップの ✅ / ❌） | `gh run view` |
+| ログ全部 | `gh run view --log` |
+| 失敗したステップのログだけ | `gh run view --log-failed` |
+| ブラウザで開く | `gh run view --web` |
 
-> 💡 ほかのリポジトリ（ci-cd-app など）の Webhook が同じ smee.io の URL を使っている場合は、そちらの Webhook を止めて（Active のチェックを外して）おくと、関係ない通知が届きません。
+PR の画面に「CI / 単体テスト」「CI / 機能テスト」の ✅ が付けば OK です（1分ほど）。
 
-### 9-4. 手動の通知で、デプロイまで通す
-| ターミナル | 実行するもの |
-|---|---|
-| 1 | CI サーバー：`cd ~/Desktop/ci-cd-tool` → `npm run server` |
-| 2 | smee-client：`cd ~/Desktop/ci-cd-tool` → `npx smee -u https://smee.io/<チャンネルID> -t http://localhost:4000/webhook` |
-| 3 | 作業用 |
-
-ターミナル1の起動の表示に、`task-api.git（main ブランチ）` と出ていることを確かめます。ターミナル3で、手動の通知を送ります。
-```bash
-cd ~/Desktop/ci-cd-tool
-npm run trigger
-```
-> ⚠️ `npm run server` と `npm run trigger` は、**CI ツール（ci-cd-tool）のフォルダ**で実行します。task-api のフォルダで実行すると `Missing script` になります（[13-10](#13-10-npm-error-missing-script-trigger)）。
-
-ターミナル1に、次の順で表示されれば成功です。
-```
-🔑 secrets/task-api.env を .env として置きました
-=== パイプライン開始: task-api ===
-...
-      Tests  27 passed (27)
-...
-=== パイプライン完了 ✅ ===
-
-=== コードスキャンの確認（CodeQL） ===
-✅ コードスキャン：問題は見つかりませんでした
-
-=== デプロイ開始 ===
-🚀 デプロイのコマンドを実行します: docker compose up -d --wait app
-🩺 動作確認: http://localhost:3100/health
-=== デプロイ完了 ✅ ===
-```
-
-> 💡 CI ツールは、開発で動かしている `app` のコンテナを、CI が作ったものに入れ替えます（どちらも `compose.yaml` の名前が `task-api` のため）。DB はそのままなので、登録したタスクは消えません。
-
-### 9-5. 本物の push で試す
-**① 安全な変更を push する（デプロイまで進む）**
-
-`src/index.ts` の起動メッセージを変えます。
-```ts
-  console.log(`タスク管理API 起動: http://localhost:${port}`);
-```
-↓
-```ts
-  console.log(`タスク管理API（v1.1）起動: http://localhost:${port}`);
-```
-ターミナル3で push します。
-```bash
-cd ~/Desktop/task-api
-git add src/index.ts
-git commit -m "起動メッセージにバージョンを追加"
-git push
-```
-ターミナル1に `📩 push を受け取りました` → テスト → `⏳ CodeQL の検査を待っています（in_progress）...`（push の直後は 1〜2 分続く）→ `✅ コードスキャン：問題は見つかりませんでした` → `=== デプロイ完了 ✅ ===` と表示されれば成功です。
-
-`docker compose logs app | tail -2` を実行して、`タスク管理API（v1.1）起動` と出ていれば、**コンテナが入れ替わっています**。GitHub のコミットの一覧でも、そのコミットの横に ✅ が付きます。
-
-**② わざと危ないコードを push する（関所で止まる）**
-
-`src/tasks.ts` の**一番下**に足して保存します。
-```ts
-
-// ---------- 検索（※わざと危ない書き方。CodeQL のテスト用）----------
-tasksRouter.get("/search/by-title", async (req, res) => {
-  const q = String(req.query.q ?? "");
-  const result = await pool.query(`SELECT * FROM tasks WHERE title LIKE '%${q}%'`);
-  res.json(result.rows);
-});
-```
-**どこが危ないか**：`$1` を使わずに、利用者が送ってきた文字（`q`）を、SQL の中に**直接埋め込んでいます**。`q` に `' OR '1'='1` を送ると、すべてのタスクが返ってきてしまいます（SQL インジェクション）。**テストは 27 件すべて通ってしまいます**（テストは「正しく動くか」を確かめるもので、「危ない書き方か」までは分からないため）。
-
-```bash
-git add src/tasks.ts
-git commit -m "検索機能を追加（わざと危ない書き方）"
-git push
-```
-ターミナル1に、次のように表示されれば成功です。
-```
-      Tests  27 passed (27)            ← テストは通ってしまう
-=== パイプライン完了 ✅ ===
-
-=== コードスキャンの確認（CodeQL） ===
-⏳ CodeQL の検査を待っています ...
-❌ コードスキャンで 1 件の問題が見つかりました     ← 関所で止まる
-```
-**`=== デプロイ開始 ===` が表示されない**ことを確かめます。動いているアプリには、危ない検索機能が入っていません（`http://localhost:3100/tasks/search/by-title?q=a` を開くと `見つかりません` が返る）。
-
-GitHub でも確かめられます。
-- コミットの一覧：そのコミットの横に ❌（「コードスキャンで問題が見つかりました」）
-- 「Security」→「Code scanning」：**Database query built from user-controlled sources**（SQL インジェクション）の指摘
-
-**③ 元に戻す**
-```bash
-git revert --no-edit HEAD
-git push
-```
-`git revert` は、「直前のコミットを打ち消すコミット」を新しく作るコマンドです。push すると、もう一度 CI が動き、CodeQL の指摘が「解決済み」になって、デプロイまで進みます。
-
----
-
-## 10. B4：プルリクエストでテストとイメージスキャン
-
-`main` に入れる**前に**、プルリクエスト（PR）で **テスト（Vitest）** と **コンテナのイメージスキャン（Trivy）** を動かします。✅ が付かない PR はマージできないようにします。
-
-```
-開発者: ブランチを push → main 向けの PR を作る
-   ↓
-CI ツール：テスト（27件）→ イメージを作る → イメージスキャン（Trivy）
-   ├─ 全部通った → PR に ✅ → マージできる → マージ（= main への push）→ 今までどおりデプロイ
-   └─ どれか失敗 → PR に ❌ → マージできない
-```
-
-| 手順 | 作業する場所 | 内容 |
-|---|---|---|
-| 10-1 | ci-cd-tool | CI ツールを v0.6 にする（PR を受け取れるようにする） |
-| 10-2 | GitHub | Webhook に「Pull requests」を足し、`main` を守るルールを作る |
-| 10-3 | task-api | 今のイメージをスキャンして、弱点を見てみる |
-| 10-4 | task-api | ブランチで直して PR を作る → ✅ → マージ → デプロイ |
-| 10-5 | task-api | わざと失敗する PR で、マージできないことを確かめる |
-
-> 💡 **イメージスキャンとは**：コンテナのイメージに入っている部品（OS の部品や npm の部品）に、知られている弱点（CVE）がないかを調べることです。CodeQL は「自分で書いたコード」を調べ、イメージスキャンは「元にしたイメージや部品」を調べます。役割が違うので、両方使います。
->
-> 💡 **Trivy を使う理由**：無料で、アカウントも要らないためです。有料のスキャナー（Sysdig CLI Scanner など）を使う場合も、10-4 の `pipeline.yaml` の1行を替えるだけです。
-
-### 10-1. CI ツールを v0.6 にする（ci-cd-tool）
-ci-cd-tool の手順書（`docs/manual-mac.md`）の **8章（8-1・8-2）** のとおりに `src/server.ts` を変えて、CI サーバーを起動し直します。
-
-> ⚠️ **フォーク（他人のコピー）からの PR は、CI ツールが動かしません。** このリポジトリは公開なので、誰でも PR を作れます。CI ツールは自分の PC で、パスワードの入った `.env` を置いて動くため、知らない人のコードを動かすと危ないからです。チームのメンバーには、リポジトリの「Settings」→「Collaborators」で書き込み権限を付け、**同じリポジトリにブランチを push して** PR を作ってもらいます。
-
-### 10-2. GitHub の設定
-**① Webhook に「Pull requests」を足す**
-
-task-api の「**Settings**」→「**Webhooks**」→ 9-3 で作った Webhook の「**Edit**」を開き、「**Let me select individual events.**」を選んで、**Pushes** と **Pull requests** の両方にチェックを入れ、「**Update webhook**」を押します。
-
-**② `main` を守るルール（ルールセット）を作る**
-
-「**Settings**」→「**Rules**」→「**Rulesets**」→「**New ruleset**」→「**New branch ruleset**」で、次のように設定して「**Create**」を押します。
+### 9-4. main を守るルール（ルールセット）を作る
+task-api の「**Settings**」→「**Rules**」→「**Rulesets**」→「**New ruleset**」→「**New branch ruleset**」で、次のように設定して「**Create**」を押します。
 
 | 項目 | 設定 |
 |---|---|
@@ -1580,20 +1642,128 @@ task-api の「**Settings**」→「**Webhooks**」→ 9-3 で作った Webhook 
 | Restrict deletions | ✅（最初から付いている） |
 | Block force pushes | ✅（最初から付いている） |
 | Require a pull request before merging | ✅。Required approvals は **0**（1人のときは、自分の PR を自分で承認できないため。メンバーが増えたら 1 にする） |
-| Require status checks to pass | ✅。「**Add checks**」で `ci-cd-tool` を選ぶ |
+| Require status checks to pass | ✅。「**Require branches to be up to date before merging**」にも ✅。「**Add checks**」で `単体テスト` と `機能テスト` を選ぶ（どちらも **GitHub Actions** のもの） |
 
-この後は、`main` に直接 push できなくなります（`GH013: Repository rule violations` で断られる）。**この手順書の直しも含めて、変更はいつも「ブランチ → PR → ✅ → マージ」で入れます。**
+| 設定 | 理由 |
+|---|---|
+| main への直接の push を禁止 | 変更は必ず PR を通し、③のテストを受けてから入れるため |
+| up to date（main の最新を取り込む）を必須 | ④でテストを動かさないため。別の PR が先にマージされたら、その変更を取り込んで③をもう一度動かさないとマージできない（PR の画面の「**Update branch**」を押す） |
 
-### 10-3. 今のイメージをスキャンしてみる
-6章で作ったイメージ（`task-api-app`）を、Trivy で調べます。Trivy は PC に入れず、コンテナで動かします。
+> 💡 `単体テスト` と `機能テスト` は、一度でもその名前のジョブが動いた後でないと、候補に出ません（9-3 で動かしてから設定する）。
+>
+> 💡 ルールセットは、公開リポジトリなら無料で使えます。
+
+この後は、`main` に直接 push すると `GH013: Repository rule violations` で断られます。**この手順書の直しも含めて、変更はいつも「ブランチ → PR → ✅ → マージ」で入れます。**
+
+9-3 の PR に ✅ が付いていれば、マージします。
 ```bash
-cd ~/Desktop/task-api
+gh pr merge --merge --delete-branch
+git switch main
+git pull
+```
+
+### 9-5. わざと失敗する PR で、マージできないことを確かめる
+```bash
+git switch -c try-fail-test
+```
+`test/functional/tasks.test.ts` の、最初の `expect(res.status).toBe(200);` を `toBe(418)` に変えて保存し、push して PR を作ります。
+```bash
+git add test/functional/tasks.test.ts
+git commit -m "確認用：わざとテストを失敗させる（マージしない）"
+git push -u origin try-fail-test
+gh pr create --base main --title "【確認用・マージしない】テストが失敗する PR" --body "確認後に閉じます"
+```
+「機能テスト」が ❌ になり、マージボタンが押せないことを確かめます（`gh pr merge` を実行しても `the base branch policy prohibits the merge` と断られます）。確かめたら、マージせずに閉じます。
+```bash
+gh pr close --delete-branch
+git switch main
+```
+
+---
+
+## 10. B4：CodeQL とタグ付け（リリース）
+
+| 手順 | 内容 |
+|---|---|
+| 10-1 | CodeQL を「高度な設定」に切り替え、② の feature ブランチへの push でも動かす。問題があればマージできないようにする |
+| 10-2 | イメージの弱点を Trivy で調べて、`Dockerfile` を直す |
+| 10-3 | ⑤ タグ付けのワークフロー `release.yml` を作る |
+| 10-4 | タグを付けて確かめる |
+
+### 10-1. CodeQL を「高度な設定」に切り替える
+8章で有効にした CodeQL の「初期設定（Default）」は、**main への push と main 向けの PR でしか動きません**。② の feature ブランチへの push でも動かすために、ワークフローのファイルで動かす「高度な設定（Advanced）」に切り替えます。
+
+**① ブランチを作り、`codeql.yml` を作る**
+```bash
+git switch main
+git pull
+git switch -c codeql-and-release
+code .github/workflows/codeql.yml
+```
+```yaml
+# コードスキャン（CodeQL）
+# ② すべてのブランチへの push、③ main 向けのプルリクエスト、毎週1回の定期検査で動く
+# （main への push でも動かす。main の結果が「比べる元」になり、Security タブの一覧が正しくなるため）
+name: CodeQL
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 18 * * 0" # 毎週月曜 3:00（日本時間）
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (javascript-typescript)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write # 検査結果を GitHub に登録するため
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: CodeQL を準備する
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: javascript-typescript
+          build-mode: none # JavaScript / TypeScript はビルドしなくても検査できる
+
+      - name: CodeQL で検査する
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:javascript-typescript"
+```
+
+**② 初期設定を止める**（先に止めないと、`codeql.yml` の結果を GitHub が受け付けません）
+
+「**Settings**」→「**Advanced Security**」→「**CodeQL analysis**」の「**…**」→「**Disable CodeQL**」を押します。
+
+**③ 問題があればマージできないようにする**
+
+「**Settings**」→「**Rules**」→「**Rulesets**」→ 9-4 の「`main を守る`」を開き、「**Require code scanning results**」に ✅ を入れて、「**Add tool**」で `CodeQL` を選びます。
+
+| 項目 | 設定 |
+|---|---|
+| Security alerts | **All**（深刻度に関係なく、1件でも見つかったら止める） |
+| Alerts | **All** |
+
+「**Save changes**」を押します。
+
+### 10-2. イメージの弱点を調べて、`Dockerfile` を直す
+6章で作ったイメージ（`task-api-app`）を、**Trivy**（無料のイメージスキャナー）で調べます。Trivy は PC に入れず、コンテナで動かします。
+```bash
 docker compose build app
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/ public.ecr.aws/aquasecurity/trivy:0.77.0 image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed task-api-app
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/ public.ecr.aws/aquasecurity/trivy:0.77.0 image --quiet --scanners vuln --table-mode detailed --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed task-api-app
 ```
 初回は、弱点のデータベースを取ってくるので 3 分ほどかかります（2 回目からは `trivy-cache` に取っておいたものを使うので速い）。
 
-最初に、調べたもの全部の一覧（Report Summary）が出て、その後に見つかった弱点の表が出ます。2026-12-02 に試したときは、次の **5 件**が見つかりました（弱点は毎日新しく見つかるので、件数や中身は日によって変わります）。
+2026-12-02 に試したときは、次の **5 件**が見つかりました（弱点は毎日新しく見つかるので、件数や中身は日によって変わります）。
 ```
 task-api-app (alpine 3.24.4)
 Total: 4 (HIGH: 4, CRITICAL: 0)
@@ -1609,32 +1779,21 @@ Total: 1 (HIGH: 1, CRITICAL: 0)
 | 見つかったもの | どこにあるか | 直し方 |
 |---|---|---|
 | `libcrypto3` / `libssl3`（OpenSSL） | 元にしたイメージ（Node.js 24 の Alpine）の OS の部品 | `apk upgrade` で最新にする |
-| `tar` | イメージに最初から入っている **npm の中**の部品（`/usr/local/lib/node_modules/npm/...`） | アプリを動かすのに npm は使わないので、npm ごと消す |
+| `tar` | イメージに最初から入っている **npm の中**の部品 | アプリを動かすのに npm は使わないので、npm ごと消す |
 
 **自分で書いたコードや、`package.json` に書いた部品（express など）には、弱点はありません。** 見つかったのは、元にしたイメージの部品です。
 
 | 部分 | 意味 |
 |---|---|
 | `-v /var/run/docker.sock:...` | PC の Docker にあるイメージを、Trivy から見えるようにする |
-| `-v trivy-cache:/root/.cache/` | 弱点のデータベースを取っておく |
+| `--scanners vuln` / `--table-mode detailed` | 部品の弱点だけを調べ、見つかったものの表だけを出す |
 | `--severity HIGH,CRITICAL` | 深刻度が高いものだけを数える |
-| `--ignore-unfixed` | 直った版がまだないものは数えない（直せないもので止まらないように） |
-| `--exit-code 1` | 1 件でも見つかったら、終了コード 1（失敗）にする |
+| `--ignore-unfixed` | 直った版がまだないものは数えない |
+| `--exit-code 1` | 1 件でも見つかったら、終了コード 1 にする |
 
-最後に `echo $?` を実行すると `1` と表示されます。パイプラインに入れると、ここで止まるということです。
-
-### 10-4. ブランチで直して PR を作る
-**① ブランチを作る**
+`Dockerfile` を直します。
 ```bash
-cd ~/Desktop/task-api
-git switch main
-git pull
-git switch -c image-scan
-```
-
-**② `Dockerfile` を直す**
-```bash
-code ~/Desktop/task-api/Dockerfile
+code Dockerfile
 ```
 後半（2段目）の `RUN npm ci --omit=dev && npm cache clean --force` の行の**下**に足します。
 ```dockerfile
@@ -1645,104 +1804,162 @@ RUN apk upgrade --no-cache \
 ```
 > ⚠️ 必ず `npm ci --omit=dev` の**後**に置きます。先に npm を消すと、部品を入れられなくなります。アプリは `node dist/index.js` で動くので、npm がなくても動きます。
 
-作り直して、もう一度スキャンします（10-3 の `docker compose build app` と `docker run ...` をもう一度実行）。一覧（Report Summary）の Vulnerabilities がすべて `0` で、`Total:` の行が出ずに終わり、`echo $?` が `0` なら OK です。
+作り直して、もう一度調べます（上の `docker compose build app` と `docker run ...` をもう一度実行）。表が出ずに終わり、`echo $?` が `0` なら OK です。
 
-**③ `pipeline.yaml` にイメージスキャンを足す**
+### 10-3. タグ付けのワークフロー `release.yml` を作る
 ```bash
-code ~/Desktop/task-api/pipeline.yaml
+code .github/workflows/release.yml
 ```
-`docker compose build app` のステップの**下**に足します。
 ```yaml
+# ⑤ タグ（v1.0.0 など）を付けたときに動く
+# タグの確認 → テスト → イメージを作る → イメージスキャン →（E4 で）ECR に登録
+# タグが main のコミットに付いていなければ、何もしないで止める
+# テストが失敗したら、イメージは作らない（登録もしない）
+# イメージスキャンで弱点が見つかっても止めない。結果は必ず人が確認する
+name: Release
 
-  - name: イメージスキャン（Trivy）
-    run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/ public.ecr.aws/aquasecurity/trivy:0.77.0 image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed task-api-app
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check-tag:
+    name: タグの確認
+    runs-on: ubuntu-24.04
+    steps:
+      - name: コードを取ってくる（main の履歴も）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # 履歴を全部取ってくる（main のコミットの一覧を作るため）
+
+      - name: タグが main のコミットに付いているか確かめる
+        run: |
+          # main の「本線」のコミット（マージのコミットなど）の一覧を作り、その中にタグのコミットがあるか探す
+          git rev-list --first-parent origin/main > main-commits.txt
+          if grep -qx "$GITHUB_SHA" main-commits.txt; then
+            echo "✅ $GITHUB_REF_NAME は main のコミット（${GITHUB_SHA:0:7}）に付いています"
+          else
+            echo "::error title=タグの確認::$GITHUB_REF_NAME が main のコミットに付いていません。main にマージした後のコミットにタグを付けてください"
+            exit 1
+          fi
+
+  tests:
+    name: テスト
+    needs: check-tag # タグが main のコミットに付いているときだけ動く
+    uses: ./.github/workflows/ci.yml # 単体テストと機能テスト（ci.yml と同じもの）
+
+  image:
+    name: イメージ作成とスキャン
+    needs: tests # テストがすべて成功したときだけ動く
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write # スキャン結果を Security タブに登録するため
+    env:
+      IMAGE: task-api-app:${{ github.ref_name }} # 例: task-api-app:v1.0.0
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: コンテナのイメージを作る
+        run: docker build -t "$IMAGE" .
+
+      - name: イメージスキャン（Trivy）
+        id: scan
+        continue-on-error: true # 弱点が見つかっても、次のステップへ進む
+        run: |
+          status=0
+          {
+            echo "## イメージスキャン（Trivy）の結果：$IMAGE"
+            echo '```'
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+              public.ecr.aws/aquasecurity/trivy:0.77.0 \
+              image --quiet --scanners vuln --table-mode detailed \
+              --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed \
+              "$IMAGE" || status=$? # 弱点があると 1 になる（ここでは止めずに覚えておく）
+            echo '```'
+          } > scan-result.md
+          cat scan-result.md >> "$GITHUB_STEP_SUMMARY" # 実行結果のページに表を出す
+          cat scan-result.md
+          exit $status
+
+      - name: 弱点が見つかったことを知らせる
+        if: steps.scan.outcome == 'failure'
+        run: echo "::warning title=イメージスキャン::深刻度の高い弱点が見つかりました。実行結果のページ（Summary）と Security タブを必ず確認してください"
+
+      - name: スキャン結果を SARIF 形式で作る
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+            -v "$PWD:/work" \
+            public.ecr.aws/aquasecurity/trivy:0.77.0 \
+            image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --format sarif --output /work/trivy.sarif \
+            "$IMAGE"
+
+      - name: スキャン結果を Security タブに登録する
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-image
+
+      # E4 で、ここに「ECR にログイン → イメージを登録」のステップを足す
 ```
-テスト（`npm test`）は、9-1 で入れてあるステップがそのまま PR でも動きます。
 
-**④ push して PR を作る**
+| ジョブ | 内容 |
+|---|---|
+| タグの確認 | タグが **main の本線のコミット**（マージのコミットなど）に付いているか確かめる。PR のブランチのコミットに付けたタグなら、ここで止める |
+| テスト | `ci.yml` を呼び出して、単体テストと機能テストを動かす。失敗したら、次のジョブは動かない |
+| イメージ作成とスキャン | イメージを作り、Trivy で調べる。弱点が見つかっても**止めない**。結果は、実行結果のページ（Summary）の表と、「**Security**」→「**Code scanning**」に出る（`trivy-image` の印つき）。見つかったときは ⚠ の知らせも出る |
+
+| 書き方 | 理由 |
+|---|---|
+| `status=0` ／ `\|\| status=$?` | GitHub のシェルは、1つのコマンドが失敗した時点でステップを止める。弱点があっても表を Summary に書き出せるように、終了コードをいったん覚えておく |
+| `> main-commits.txt` してから `grep` | `git rev-list ... \| grep -q` とパイプでつなぐと、GitHub のシェルの設定（`pipefail`）で、見つかっても「失敗」扱いになることがある |
+| `security-events: write` | スキャンの結果を Security タブに登録するための権限。このジョブだけに渡す |
+
+> 💡 ここで作ったイメージは、まだどこにも登録しません。クラウド（ECR）への登録と、ROSA へのデプロイ（人の承認つき）は、C 章で足します。
+
+push して PR を作り、✅ を確かめてからマージします。
 ```bash
-git add Dockerfile pipeline.yaml
-git commit -m "イメージスキャン（Trivy）を追加し、イメージの弱点を直す"
-git push -u origin image-scan
-gh pr create --base main --title "イメージスキャン（Trivy）を追加" --body "Dockerfile の弱点を直し、pipeline に Trivy を追加"
+git add .github/workflows/codeql.yml .github/workflows/release.yml Dockerfile
+git commit -m "CodeQL を高度な設定にし、タグ付けのワークフローを追加"
+git push -u origin codeql-and-release
+gh pr create --base main --title "CodeQL とタグ付けのワークフロー" --body "CodeQL を高度な設定にし、タグ付けでテストとイメージスキャンを動かす"
 ```
-> 💡 `gh` を使わない場合は、push の後に GitHub のリポジトリの画面に出る「**Compare & pull request**」を押して、PR を作ります。
-
-CI ツールのターミナル1に、次のように表示されます。**コードスキャンの関所とデプロイは動きません**（PR はマージする前の確認だけ）。
-```
-📩 PR #1 を受け取りました: 1a2b3c4
-🚀 CI 開始: 1a2b3c4 PR #1 イメージスキャン（Trivy）を追加
-...
-      Tests  27 passed (27)
-...
-=== パイプライン完了 ✅ ===
-```
-PR の画面に `ci-cd-tool` ✅「テスト・イメージスキャン成功（PR）」が付き、「**Merge pull request**」が押せるようになります。
-
-**⑤ マージする**
+PR の画面に「CI / 単体テスト」「CI / 機能テスト」「CodeQL / Analyze (javascript-typescript)」の ✅ が付き、「Code scanning results / CodeQL」でも問題 0 件と出れば OK です。
 ```bash
-gh pr merge 1 --merge --delete-branch
+gh pr merge --merge --delete-branch
 git switch main
 git pull
 ```
-（PR の画面で「**Merge pull request**」→「**Confirm merge**」を押しても同じです。）
 
-マージは `main` への push として届くので、今までどおり テスト → イメージスキャン → コードスキャンの関所 → デプロイ と進み、`main` のコミットに ✅「ビルド・デプロイ成功」が付きます。新しいイメージに npm が残っていないことも確かめます。
+### 10-4. タグを付けて確かめる
+**マージした後の main で**タグを付けます。
 ```bash
-docker compose exec app sh -c "command -v npm || echo no-npm"
-```
-`no-npm` と表示されれば OK です。
-
-### 10-5. わざと失敗する PR で、マージできないことを確かめる
-2つ試します。どちらも、確かめたら**マージせずに閉じます**。
-
-**① テストが失敗する PR**
-```bash
-git switch -c try-fail-test
-```
-`test/tasks.test.ts` の、最初の `expect(res.status).toBe(200);` を `toBe(418)` に変えて保存し、push して PR を作ります。
-```bash
-git add test/tasks.test.ts
-git commit -m "確認用：わざとテストを失敗させる（マージしない）"
-git push -u origin try-fail-test
-gh pr create --base main --title "【確認用・マージしない】テストが失敗する PR" --body "確認後に閉じます"
 git switch main
+git pull
+git tag -a v1.0.0 -m "v1.0.0"
+git push origin v1.0.0
 ```
+`gh run watch` で「Release」を選ぶと、「タグの確認」→「テスト / 単体テスト」「テスト / 機能テスト」→「イメージ作成とスキャン」の順に動くのが見えます。
 
-**② イメージスキャンで止まる PR**
-```bash
-git switch -c try-fail-scan
-```
-`Dockerfile` から、10-4 ②で足した4行（コメント・`RUN apk upgrade ...`・`&& rm -rf ...`・空行）を消して保存し、push して PR を作ります。
-```bash
-git add Dockerfile
-git commit -m "確認用：イメージの弱点の直しを外す（マージしない）"
-git push -u origin try-fail-scan
-gh pr create --base main --title "【確認用・マージしない】イメージスキャンで止まる PR" --body "確認後に閉じます"
-git switch main
-```
+| 確かめる場所 | 期待する結果 |
+|---|---|
+| 「Actions」→ Release の実行 → Summary | 「イメージスキャン（Trivy）の結果」の表（10-2 で直していれば、表は空） |
+| 「Security」→「Code scanning」 | Tool で `Trivy` を選ぶと、`refs/tags/v1.0.0` の結果が出る（弱点がなければ 0 件） |
 
-**結果を確かめる**
-
-| PR | CI の結果 | マージ |
-|---|---|---|
-| ① テストが失敗する | ❌「パイプラインが失敗」（`npm test` で止まる） | ボタンが押せない |
-| ② イメージスキャンで止まる | ❌「パイプラインが失敗」（Trivy で弱点が見つかって止まる） | ボタンが押せない |
-
-`gh pr merge <PR の番号> --merge` を実行しても、`the base branch policy prohibits the merge` と断られます。
-
-**後片付け**
-```bash
-gh pr close <①の番号> --delete-branch
-gh pr close <②の番号> --delete-branch
-git branch -D try-fail-test try-fail-scan
-docker compose build app
-```
-最後の `docker compose build app` は、②の CI で手元の `task-api-app` のイメージが**弱点のある版で上書きされている**ので、`main` の内容で作り直すためです（動いているコンテナは入れ替わっていないので、アプリはそのまま動いています）。
+> ⚠️ PR のブランチにいるままタグを付けると、「タグの確認」で ❌ になって止まります。タグは必ず `git switch main` → `git pull` の後に付けます。一度 push したタグは、付け直さずに次の番号（`v1.0.1` など）を使います。
 
 ---
 
-## 11. 日常の起動・停止
+## 11. 日常の作業
 
 ### アプリ（task-api）
 | やりたいこと | コマンド（`~/Desktop/task-api` で実行） |
@@ -1755,15 +1972,15 @@ docker compose build app
 | 消す（データは残る） | `docker compose down` |
 | **データも全部消す** | `docker compose down -v`（⚠️ `taskdb` のタスクも消える） |
 | 開発用に起動する | `docker compose up -d db` → `npm run dev`（先に `docker compose stop app` で 3100 番を空ける） |
-| テスト | `npm test`（`db` が動いていること） |
 
-### CI（push で自動デプロイしたいとき）
-| ターミナル | コマンド |
-|---|---|
-| 1 | `cd ~/Desktop/ci-cd-tool` → `npm run server` |
-| 2 | `cd ~/Desktop/ci-cd-tool` → `npx smee -u https://smee.io/<チャンネルID> -t http://localhost:4000/webhook` |
-
-PR のチェックにも、この2つが必要です。止めるときは、どちらも `Ctrl + C` です。止めている間に push したものは、後で GitHub の Webhook の「Recent Deliveries」→「Redeliver」で送り直せます。
+### 変更を入れる流れ
+| # | やること | コマンド |
+|---|---|---|
+| ① | ブランチを作って直し、単体テストを動かす | `git switch -c <ブランチ名>` → `npm run test:unit`（機能テストも見るなら `npm test`） |
+| ② | push する（GitHub Actions が動く） | `git push -u origin <ブランチ名>` → `gh run watch` |
+| ③ | PR を作る | `gh pr create --base main` → PR の画面で ✅ を確かめる |
+| ④ | マージする | `gh pr merge --merge --delete-branch` → `git switch main` → `git pull` |
+| ⑤ | リリースするときだけ、タグを付ける | `git tag -a v1.0.1 -m "v1.0.1"` → `git push origin v1.0.1` → Summary と Security タブを確かめる |
 
 ---
 
@@ -1772,24 +1989,24 @@ PR のチェックにも、この2つが必要です。止めるときは、ど�
 - [ ] `/health` が `{"status":"ok","db":"ok"}` を返す
 - [ ] タスクの登録・一覧・1件取得・更新・削除ができる
 - [ ] 空のタイトル・ない `id`・`abc` のような `id` で、`400` / `404` が返る
-- [ ] `npm test` で 27 件すべて通る。テストを実行しても、`taskdb` のデータは消えない
+- [ ] `npm run test:unit` で 9件、`npm test` で 36件すべて通る。テストを実行しても、`taskdb` のデータは消えない
 - [ ] `/health` の応答に `RateLimit-Policy` のヘッダーがある
 - [ ] GitHub に `.env` がなく、`.env.example` にパスワードが書かれていない
 - [ ] コミットのメールアドレスが noreply アドレスになっている
 - [ ] 「Security」→「Code scanning」の、開いている指摘が 0 件
 - [ ] Dependabot alerts と security updates が有効
-- [ ] 安全な変更を push すると、テスト → スキャンの確認 → デプロイまで進み、コミットに ✅ が付く
-- [ ] 危ないコードを push すると、テストは通るのに関所で止まり、デプロイされず、コミットに ❌ が付く
-- [ ] （B4）Trivy のスキャンで、弱点が 0 件（終了コード 0）。イメージに npm が入っていない
-- [ ] （B4）`main` 向けの PR に ✅「テスト・イメージスキャン成功（PR）」が付き、PR ではデプロイされない
-- [ ] （B4）テストが失敗する PR・イメージに弱点がある PR は ❌ になり、マージできない
-- [ ] （B4）PR をマージすると、デプロイまで進み、`main` のコミットに ✅ が付く
-- [ ] （B4）`main` に直接 push すると `GH013` で断られる
+- [ ] （B3）feature ブランチに push すると、「CI / 単体テスト」「CI / 機能テスト」「CodeQL」が動く
+- [ ] （B3）テストが失敗する PR は ❌ になり、マージできない
+- [ ] （B3）`main` に直接 push すると `GH013` で断られる
+- [ ] （B3）マージ（main への push）では CI が動かず、CodeQL だけが動く
+- [ ] （B4）Trivy のスキャンで、弱点が 0 件。イメージに npm が入っていない（`docker compose exec app sh -c "command -v npm || echo no-npm"` が `no-npm`）
+- [ ] （B4）main のコミットにタグを付けると、Release が「タグの確認 → テスト → イメージ作成とスキャン」まで動き、Summary と Security タブに結果が出る
+- [ ] （B4）PR のブランチのコミットに付けたタグは、「タグの確認」で止まる
 
 ---
 
 ## 13. トラブルシューティング
-13-1〜13-13 は、構築中に実際に起きた問題とその対処です。13-14〜13-16 は、起きやすい問題です。13-17 以降は、B4（プルリクエスト・イメージスキャン）に関する問題です。
+13-1〜13-9 は、構築中に実際に起きた問題とその対処です。13-10〜13-12 は起きやすい問題、13-13 以降は GitHub Actions（B3・B4）に関する問題です。
 
 ### 13-1. `Cannot POST /tasks` の HTML が返る（新しいコードが動かない）
 - 症状：`curl` などで `/tasks` を呼ぶと、JSON ではなく `<pre>Cannot POST /tasks</pre>` という HTML が返る。`npm run dev` のターミナルに `EADDRINUSE` と出ている
@@ -1835,53 +2052,52 @@ PR のチェックにも、この2つが必要です。止めるときは、ど�
 - 原因：DB を使う入口に、アクセス回数の制限がない
 - 対処：8-5 のとおり、`express-rate-limit` を入れる。push して再検査が終わると、指摘は自動で Closed になる
 
-### 13-10. `npm error Missing script: "trigger"`
-- 原因：task-api のフォルダで `npm run trigger`（または `npm run server`）を実行した。これらは CI ツールのコマンド
-- 対処：`cd ~/Desktop/ci-cd-tool` してから実行する。アプリの作業（`npm test`・`docker compose`・`git push`）は task-api のフォルダで行う
-
-### 13-11. push しても CI が動かない
-- 原因：smee-client（または CI サーバー）が止まっている。GitHub の Webhook の「Recent Deliveries」では `200` でも、smee.io から先に届いていない
-- 対処：ターミナル1・2を起動してから、Webhook の「Recent Deliveries」で、その配信の「**Redeliver**」を押す
-
-### 13-12. CI の「テスト用のデータベースを起動」で失敗する
-- 症状：`POSTGRES_PASSWORD` などが空だという表示（`The "POSTGRES_PASSWORD" variable is not set`）が出て、DB が起動しない
-- 原因：CI の作業場所に `.env` がない（GitHub には `.env` を上げていないため）
-- 対処：9-2 のとおり、`secrets/task-api.env` を置いて、CI ツールの `.env` に `APP_ENV_FILE=secrets/task-api.env` を書き、CI サーバーを起動し直す
-
-### 13-13. 関所で `⏳ CodeQL の検査を待っています` が長く続く
-- 原因：push の直後は、CodeQL の検査が終わるまで 1〜3 分かかる。これはふつうの動き
-- 対処：待つ。15 分（`SCAN_TIMEOUT_SEC`）を過ぎると、確かめられなかったものとして止まる。「Actions」タブで「CodeQL」が動いているかも確かめる
-
-### 13-14. `docker compose up` で `port is already allocated`（5432 番）
+### 13-10. `docker compose up` で `port is already allocated`（5432 番）
 - 原因：PC に、別の PostgreSQL（Homebrew などで入れたものや、ほかのプロジェクトのコンテナ）が動いていて、5432 番を使っている
 - 対処：そちらを止める。止められない場合は、`compose.yaml` の `"127.0.0.1:5432:5432"` を `"127.0.0.1:5433:5432"` に変え、`.env` の `DATABASE_URL` と `TEST_DATABASE_URL` の `localhost:5432` を `localhost:5433` に変える
 
-### 13-15. `app` が `unhealthy` になる・すぐ止まる
+### 13-11. `app` が `unhealthy` になる・すぐ止まる
 - 対処：`docker compose logs app` でログを見る
   - `❌ DATABASE_URL が設定されていません` / `password authentication failed`：`.env` の `POSTGRES_*` の値を確かめる
   - `ECONNREFUSED 127.0.0.1:5432`：コンテナの中から `localhost` につなごうとしている。`compose.yaml` の `app` の `DATABASE_URL` が `@db:5432` になっているか確かめる
   - DB のパスワードを後から変えた場合：PostgreSQL は、**最初に起動したときの**パスワードを覚えている。データを消してよければ `docker compose down -v` で作り直す
 
-### 13-16. `docker compose exec db psql ...` で `service "db" is not running`
+### 13-12. `docker compose exec db psql ...` で `service "db" is not running`
 - 原因：DB のコンテナが止まっている、または task-api 以外のフォルダで実行している
 - 対処：`cd ~/Desktop/task-api` → `docker compose up -d db` してから実行する
 
-### 13-17. `git push` が `GH013: Repository rule violations found for refs/heads/main` で断られる
-- 原因：10-2 のルールで、`main` への直接の push を禁止しているため（正しい動き）
+### 13-13. `git push` が `GH013: Repository rule violations found for refs/heads/main` で断られる
+- 原因：9-4 のルールで、`main` への直接の push を禁止しているため（正しい動き）
 - 対処：ブランチを作って push し、PR を作る。間違えて `main` でコミットしてしまった場合は、`git switch -c <ブランチ名>` でそのままブランチを作って push し、`main` は `git switch main` → `git reset --hard origin/main` で元に戻す
 
-### 13-18. PR を作っても CI が動かない / PR の ✅ が付かずマージできない
-- 原因：Webhook で「Pull requests」を選んでいない。CI ツールが v0.6 になっていない（ターミナル1に `⏭ pull_request イベントなので無視します` と出る）。CI サーバーか smee-client が止まっていた
-- 対処：10-1・10-2 を見直す。直したら、PR に新しいコミットを push するか、PR を「Close pull request」→「Reopen pull request」で開き直すと、もう一度通知が届く
+### 13-14. PR のマージボタンが押せない（`This branch is out-of-date with the base branch`）
+- 原因：PR を作った後で、別の PR が main にマージされた。9-4 で「main の最新を取り込む」ことを必須にしているため
+- 対処：PR の画面の「**Update branch**」を押す（または `gh pr update-branch`）。main の最新を取り込んだ状態で、③のテストがもう一度動き、✅ になればマージできる
 
-### 13-19. ターミナル1に `🚫 フォークからの PR #N は、安全のため実行しません`
-- 原因：フォーク（他人のコピー）から作られた PR。安全のため、わざと動かさない
-- 対処：メンバーには書き込み権限を付け、同じリポジトリのブランチから PR を作ってもらう（10-1）
+### 13-15. PR のマージボタンが押せない（`Required status checks are expected` / `Waiting for status to be reported`）
+- 原因：ルールセットの必須チェックの名前が、ジョブの名前（`name:`）と一致していない。またはワークフローが動いていない
+- 対処：`ci.yml` の `name: 単体テスト` / `name: 機能テスト` と、ルールセットの「Require status checks to pass」の名前が同じか確かめる。「Actions」タブで CI が動いたかも確かめる
 
-### 13-20. イメージスキャン（Trivy）のステップで失敗する
-- 原因：イメージに、深刻度が高く、直った版がある弱点が見つかった。`Dockerfile` を変えていなくても、**新しい弱点が見つかると、ある日から失敗する**ことがある
-- 対処：ターミナル1の表で、`Library`（部品）と `Fixed Version`（直った版）を見る。OS の部品なら `apk upgrade` が入っているか、npm の部品なら npm を消しているか確かめる（10-4 ②）。元にしたイメージ（`node:24-alpine`）が新しくなっていれば、`docker compose build --pull app` で取り直す
+### 13-16. CI の機能テストで `ECONNREFUSED 127.0.0.1:5432` / `TEST_DATABASE_URL が設定されていません`
+- 原因：`ci.yml` の `services: db` の `ports`、または `env: TEST_DATABASE_URL` を書き忘れた・間違えた
+- 対処：9-2 の `ci.yml` と見比べる。ユーザー名・パスワード・ポートが、`services` と `TEST_DATABASE_URL` で同じになっているか確かめる
 
-### 13-21. イメージスキャンのステップが、なかなか終わらない
-- 原因：初回は弱点のデータベースを取ってくるので、3 分ほどかかる（正常）
-- 対処：待つ。毎回遅い場合は、`-v trivy-cache:/root/.cache/` を書き忘れていないか確かめる
+### 13-17. CodeQL のジョブが `CodeQL analyses from advanced configurations cannot be processed when the default setup is enabled` で失敗する
+- 原因：CodeQL の「初期設定」が有効なまま、`codeql.yml`（高度な設定）を動かした
+- 対処：10-1 ②のとおり、初期設定を止めてから、PR に新しいコミットを push する（または「Re-run jobs」）
+
+### 13-18. タグを付けたのに、Release が「タグの確認」で止まる
+- 原因：タグが、main の本線ではないコミット（PR のブランチのコミットなど）に付いている
+- 対処：`git switch main` → `git pull` の後でタグを付ける。push 済みのタグは付け直さず、次の番号（`v1.0.1` など）を使う
+
+### 13-19. Release の「イメージスキャン（Trivy）」に ⚠ が付く
+- 原因：イメージに、深刻度が高く、直った版がある弱点が見つかった（止めない作りなので、Release そのものは成功する）。`Dockerfile` を変えていなくても、**新しい弱点が見つかると、ある日から出る**ことがある
+- 対処：Summary の表の `Library`（部品）と `Fixed Version`（直った版）を見る。OS の部品なら `apk upgrade` が入っているか、npm の部品なら npm を消しているか確かめる（10-2）。元にしたイメージ（`node:24-alpine`）が新しくなっていれば、`docker compose build --pull app` で取り直す
+
+### 13-20. `npm test` が機能テストで失敗する（`ECONNREFUSED` / `28P01`）
+- 原因：手元の `db` コンテナが動いていない、または `.env` の `TEST_DATABASE_URL` が違う
+- 対処：`docker compose up -d db` を実行してから、もう一度 `npm test`。単体テストだけなら、DB なしで `npm run test:unit` が使える
+
+### 13-21. `gh run watch` で `no runs found` と出る / 何も表示されない
+- 原因：task-api 以外のフォルダで実行した、または動いている実行がない
+- 対処：`cd ~/Desktop/task-api` してから実行する。終わった実行は `gh run list` → `gh run view <番号>` で見る
