@@ -22,7 +22,7 @@ async function createTask(title: string) {
 describe("GET /health", () => {
   it("DB が動いていれば ok を返す", async () => {
     const res = await request(app).get("/health");
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(418) // わざと失敗させる（確認用。マージしない）;
     expect(res.body).toEqual({ status: "ok", db: "ok" });
   });
 });
