@@ -1,5 +1,6 @@
 # ⑤ タグ（v1.0.0 など）を付けたときに動く
-# テスト → イメージを作る → イメージスキャン →（E4 で）ECR に登録
+# タグの確認 → テスト → イメージを作る → イメージスキャン →（E4 で）ECR に登録
+# タグが main のコミットに付いていなければ、何もしないで止める
 # テストが失敗したら、イメージは作らない（登録もしない）
 # イメージスキャンで弱点が見つかっても止めない。結果は必ず人が確認する
 name: Release
@@ -12,8 +13,29 @@ permissions:
   contents: read
 
 jobs:
+  check-tag:
+    name: タグの確認
+    runs-on: ubuntu-24.04
+    steps:
+      - name: コードを取ってくる（main の履歴も）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # 履歴を全部取ってくる（main のコミットの一覧を作るため）
+
+      - name: タグが main のコミットに付いているか確かめる
+        run: |
+          # main の「本線」のコミット（マージのコミットなど）の一覧を作り、その中にタグのコミットがあるか探す
+          git rev-list --first-parent origin/main > main-commits.txt
+          if grep -qx "$GITHUB_SHA" main-commits.txt; then
+            echo "✅ $GITHUB_REF_NAME は main のコミット（${GITHUB_SHA:0:7}）に付いています"
+          else
+            echo "::error title=タグの確認::$GITHUB_REF_NAME が main のコミットに付いていません。main にマージした後のコミットにタグを付けてください"
+            exit 1
+          fi
+
   tests:
     name: テスト
+    needs: check-tag # タグが main のコミットに付いているときだけ動く
     uses: ./.github/workflows/ci.yml # 単体テストと機能テスト（ci.yml と同じもの）
 
   image:
