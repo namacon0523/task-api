@@ -1,20 +1,41 @@
-# main 向けのプルリクエストと、main への push で動く CI
-# （テスト と イメージスキャン。どちらかが失敗したら ❌ になり、マージできない）
+# ② feature ブランチへの push と、③ main 向けのプルリクエストで動く CI
+# （⑤ タグ付けのときも、release.yml から呼ばれて同じテストが動く）
+# 失敗したら ❌ になり、そのジョブの残りのステップは動かない（push や PR そのものは完了する）
 name: CI
 
 on:
-  pull_request:
-    branches: [main]
   push:
-    branches: [main]
+    branches-ignore: [main] # main への push（マージ）では動かさない（③と同じ中身のため）
+  pull_request:
+    branches: [main] # main に仮マージした状態でテストする
+  workflow_call: # release.yml から呼び出せるようにする
 
 # このワークフローには、コードを読む権限だけを渡す
 permissions:
   contents: read
 
 jobs:
-  test:
-    name: テスト
+  unit-test:
+    name: 単体テスト
+    runs-on: ubuntu-24.04
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Node.js を用意する
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: 部品をインストール
+        run: npm ci
+
+      - name: 単体テスト
+        run: npm run test:unit
+
+  functional-test:
+    name: 機能テスト
     runs-on: ubuntu-24.04
     # テスト用の PostgreSQL を、このジョブの間だけ動かす（終わったら消える）
     services:
@@ -51,23 +72,5 @@ jobs:
       - name: 型チェックとビルド
         run: npm run build
 
-      - name: テスト
-        run: npm test
-
-  image-scan:
-    name: イメージスキャン
-    runs-on: ubuntu-24.04
-    steps:
-      - name: コードを取ってくる
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: コンテナのイメージを作る
-        run: docker build -t task-api-app .
-
-      - name: イメージスキャン（Trivy）
-        run: >-
-          docker run --rm
-          -v /var/run/docker.sock:/var/run/docker.sock
-          public.ecr.aws/aquasecurity/trivy:0.77.0
-          image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed
-          task-api-app
+      - name: 機能テスト
+        run: npm run test:functional

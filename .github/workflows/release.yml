@@ -1,0 +1,77 @@
+# ⑤ タグ（v1.0.0 など）を付けたときに動く
+# テスト → イメージを作る → イメージスキャン →（E4 で）ECR に登録
+# テストが失敗したら、イメージは作らない（登録もしない）
+# イメージスキャンで弱点が見つかっても止めない。結果は必ず人が確認する
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: テスト
+    uses: ./.github/workflows/ci.yml # 単体テストと機能テスト（ci.yml と同じもの）
+
+  image:
+    name: イメージ作成とスキャン
+    needs: tests # テストがすべて成功したときだけ動く
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write # スキャン結果を Security タブに登録するため
+    env:
+      IMAGE: task-api-app:${{ github.ref_name }} # 例: task-api-app:v1.0.0
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: コンテナのイメージを作る
+        run: docker build -t "$IMAGE" .
+
+      - name: イメージスキャン（Trivy）
+        id: scan
+        continue-on-error: true # 弱点が見つかっても、次のステップへ進む
+        run: |
+          status=0
+          {
+            echo "## イメージスキャン（Trivy）の結果：$IMAGE"
+            echo '```'
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+              public.ecr.aws/aquasecurity/trivy:0.77.0 \
+              image --quiet --scanners vuln --table-mode detailed \
+              --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed \
+              "$IMAGE" || status=$? # 弱点があると 1 になる（ここでは止めずに覚えておく）
+            echo '```'
+          } > scan-result.md
+          cat scan-result.md >> "$GITHUB_STEP_SUMMARY" # 実行結果のページに表を出す
+          cat scan-result.md
+          exit $status
+
+      - name: 弱点が見つかったことを知らせる
+        if: steps.scan.outcome == 'failure'
+        run: echo "::warning title=イメージスキャン::深刻度の高い弱点が見つかりました。実行結果のページ（Summary）と Security タブを必ず確認してください"
+
+      - name: スキャン結果を SARIF 形式で作る
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+            -v "$PWD:/work" \
+            public.ecr.aws/aquasecurity/trivy:0.77.0 \
+            image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --format sarif --output /work/trivy.sarif \
+            "$IMAGE"
+
+      - name: スキャン結果を Security タブに登録する
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-image
+
+      # E4 で、ここに「ECR にログイン → イメージを登録」のステップを足す

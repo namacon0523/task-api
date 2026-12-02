@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
-import { app } from "../src/app.js";
-import { pool } from "../src/db.js";
+import { app } from "../../src/app.js";
+import { pool } from "../../src/db.js";
 
 // テストのたびに、テーブルを空にして id を 1 から数え直す
 beforeEach(async () => {
