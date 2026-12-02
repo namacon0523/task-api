@@ -1688,11 +1688,11 @@ git commit -m "確認用：わざとテストを失敗させる（マージし�
 git push -u origin try-fail-test
 gh pr create --base main --title "【確認用・マージしない】テストが失敗する PR" --body "確認後に閉じます"
 ```
-「機能テスト」が ❌ になり、マージボタンが押せないことを確かめます（`gh pr merge` を実行しても `the base branch policy prohibits the merge` と断られます）。確かめたら、マージせずに閉じます。
+「機能テスト」が ❌ になり、マージボタンが押せないことを確かめます（`gh pr merge` を実行しても `the base branch policy prohibits the merge` と断られます）。確かめたら、マージせずに閉じます。PR の番号の代わりに、ブランチ名を指定します。
 ```powershell
-gh pr close --delete-branch
-git switch main
+gh pr close try-fail-test --delete-branch
 ```
+PR を閉じてブランチを消し、自動で `main` に戻ります（`✓ Deleted branch try-fail-test and switched to branch main`）。
 
 ---
 
