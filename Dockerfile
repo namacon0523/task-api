@@ -20,10 +20,6 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-# OS の部品を最新にして、動かすのに使わない npm を消す（イメージスキャンで見つかる弱点を減らす）
-RUN apk upgrade --no-cache \
- && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
-
 # ビルドした結果と、テーブルの設計図だけをコピー
 COPY --from=build /app/dist ./dist
 COPY db ./db
