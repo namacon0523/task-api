@@ -10,10 +10,12 @@ app.use(express.json()); // 送られてきた JSON を、req.body で読める�
 
 // 1つの IP アドレスから、1分間に100回までしかアクセスできないようにする
 // （たくさんアクセスして、サーバーやデータベースを止める攻撃を防ぐ）
+// CI のセキュリティテスト（ZAP）は短い時間にたくさんアクセスするので、
+// そのときだけ環境変数 RATE_LIMIT_PER_MINUTE で回数を増やす（ふだんは設定しない）
 app.use(
   rateLimit({
     windowMs: 60 * 1000, // 数える期間：1分
-    limit: 100, // その期間に許す回数
+    limit: Number(process.env.RATE_LIMIT_PER_MINUTE) || 100, // その期間に許す回数
     standardHeaders: "draft-8", // 残りの回数などを、応答のヘッダーで知らせる
     legacyHeaders: false,
     message: { error: "アクセスが多すぎます。しばらく待ってから試してください" },

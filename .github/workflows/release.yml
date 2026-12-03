@@ -1,6 +1,7 @@
 # ⑤ タグ（v1.0.0 など）を付けたときに動く
-# タグの確認 → テスト → イメージを作る → イメージスキャン →（E4 で）ECR に登録
+# タグの確認 → テスト・コードスキャン（同時に動く）→ イメージを作る → イメージスキャン →（E4 で）ECR に登録
 # タグが main のコミットに付いていなければ、何もしないで止める
+# コードスキャン（CodeQL）の結果は Security タブに出る（イメージを作るかどうかには使わない）
 # テストが失敗したら、イメージは作らない（登録もしない）
 # イメージスキャンで弱点が見つかっても止めない。結果は必ず人が確認する
 name: Release
@@ -37,6 +38,14 @@ jobs:
     name: テスト
     needs: check-tag # タグが main のコミットに付いているときだけ動く
     uses: ./.github/workflows/ci.yml # 単体テストと機能テスト（ci.yml と同じもの）
+
+  codeql:
+    name: コードスキャン
+    needs: check-tag # タグが main のコミットに付いているときだけ動く
+    permissions:
+      contents: read
+      security-events: write # 検査結果を Security タブに登録するため
+    uses: ./.github/workflows/codeql.yml # CodeQL（codeql.yml と同じもの）
 
   image:
     name: イメージ作成とスキャン

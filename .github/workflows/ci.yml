@@ -1,6 +1,7 @@
 # ② feature ブランチへの push と、③ main 向けのプルリクエストで動く CI
 # （⑤ タグ付けのときも、release.yml から呼ばれて同じテストが動く）
 # 失敗したら ❌ になり、そのジョブの残りのステップは動かない（push や PR そのものは完了する）
+# ③ のプルリクエストのときだけ、セキュリティテスト（OWASP ZAP）も動く
 name: CI
 
 on:
@@ -74,3 +75,99 @@ jobs:
 
       - name: 機能テスト
         run: npm run test:functional
+
+  # ③ main 向けのプルリクエストのときだけ動く（②の push や、⑤のタグのときは動かない）
+  # アプリを起動して、OWASP ZAP で外から攻撃してみる（DAST）
+  # 弱点が見つかっても止めない（⚠ の知らせを出す）。結果は必ず人が確認する
+  security-test:
+    name: セキュリティテスト（ZAP）
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    # アプリが使う PostgreSQL を、このジョブの間だけ動かす（終わったら消える）
+    services:
+      db:
+        image: public.ecr.aws/docker/library/postgres:17-alpine
+        env:
+          POSTGRES_USER: taskapp
+          # CI の中だけで使い捨てる DB のパスワード（外からはつながらないので、本物の秘密ではない）
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: taskdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U taskapp -d taskdb"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://taskapp:ci-only-password@localhost:5432/taskdb
+      PORT: "3100"
+      RATE_LIMIT_PER_MINUTE: "100000" # ZAP はたくさんアクセスするので、このジョブの中だけ回数を増やす
+      ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Node.js を用意する
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: 部品をインストール
+        run: npm ci
+
+      - name: ビルド
+        run: npm run build
+
+      - name: アプリを起動する
+        run: |
+          node dist/migrate.js # テーブルを作る
+          nohup node dist/index.js > app.log 2>&1 &
+          # /health が答えるまで待つ（最大30秒）
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3100/health; then echo; echo "✅ アプリが起動しました"; exit 0; fi
+            sleep 1
+          done
+          echo "::error title=アプリの起動::30秒たってもアプリが起動しませんでした"
+          cat app.log
+          exit 1
+
+      - name: セキュリティテスト（OWASP ZAP の API スキャン）
+        id: zap
+        continue-on-error: true # 弱点が見つかっても、次のステップへ進む
+        run: |
+          # ZAP のコンテナが結果を書き込めるフォルダを作り、API の説明書（openapi.yaml）を入れる
+          mkdir -p zap && chmod 777 zap
+          cp openapi.yaml zap/
+          status=0
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-api-scan.py -t /zap/wrk/openapi.yaml -f openapi \
+            -r zap-report.html -w zap-report.md || status=$?
+          # 終わりの番号の意味：0 = 問題なし、1 = FAIL あり、2 = WARN あり、3 = ZAP 自体のエラー
+          {
+            echo "## セキュリティテスト（OWASP ZAP）の結果"
+            if [ -f zap/zap-report.md ]; then cat zap/zap-report.md; else echo "レポートが作られませんでした（終わりの番号：$status）"; fi
+          } >> "$GITHUB_STEP_SUMMARY" # 実行結果のページに出す
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          exit $status
+
+      - name: 弱点が見つかったことを知らせる
+        if: steps.zap.outcome == 'failure'
+        run: |
+          if [ "${{ steps.zap.outputs.status }}" = "3" ]; then
+            echo "::warning title=セキュリティテスト::ZAP がうまく動きませんでした。ログを確認してください"
+          else
+            echo "::warning title=セキュリティテスト::弱点（FAIL か WARN）が見つかりました。実行結果のページ（Summary）と、レポート（zap-report）を必ず確認してください"
+          fi
+
+      - name: レポートを保存する
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-report
+          path: |
+            zap/zap-report.html
+            zap/zap-report.md
+            app.log
+          if-no-files-found: warn

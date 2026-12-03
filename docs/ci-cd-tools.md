@@ -2,7 +2,7 @@
 
 CI/CD の各処理で「何をしているか」と「どのツールが、何を担当しているか」の一覧です。いつ動くかの流れは [ci-cd-flow.md](ci-cd-flow.md)、作り方は構築手順書（[Mac 版](manual-mac.md) / [Windows 版](manual-windows.md)）を見てください。
 
-- 最終確認日：2026-12-02
+- 最終確認日：2026-12-03
 - 「予定」と書いたものは、クラウド移行（E4）で追加します（まだ動いていません）
 
 ---
@@ -34,6 +34,9 @@ CI/CD の各処理で「何をしているか」と「どのツールが、何�
 | PR を作る | GitHub CLI（`gh pr create`） | main 向けの PR を作る | — |
 | 仮マージした状態でテスト | GitHub Actions、Vitest | feature ブランチを main に仮マージしたコードで、②と同じ単体テスト・機能テストを動かす | `ci.yml`（`pull_request: branches: [main]`） |
 | コードスキャン | CodeQL | ②と同じ検査を、仮マージした状態で行う | `codeql.yml` |
+| アプリを起動する | Node.js、PostgreSQL 17（`services`） | 使い捨ての DB でアプリを起動し、`/health` が答えるまで待つ | `ci.yml` の「セキュリティテスト（ZAP）」 |
+| セキュリティテスト | OWASP ZAP 2.17.0（API スキャン） | `openapi.yaml` を読んで、動いている API に攻撃のリクエストを送り、弱点（ヘッダーの不足、インジェクションなど）を探す。見つかっても止めず、⚠ の知らせを出す | `ci.yml`、`openapi.yaml` |
+| ZAP の結果を残す | GitHub Actions の Summary、actions/upload-artifact（v7.0.2） | 結果の表を実行結果のページに出し、HTML のレポートを保存する（zap-report） | `ci.yml` |
 | マージしてよいか判定 | GitHub ルールセット「main を守る」 | 「単体テスト」「機能テスト」が ✅、CodeQL の問題が 0 件、main の最新を取り込み済み、のときだけマージを許す | GitHub の Settings → Rules |
 
 ## ④ マージ（main への push）
@@ -50,6 +53,7 @@ CI/CD の各処理で「何をしているか」と「どのツールが、何�
 | タグを付ける | Git（`git tag -a` → `git push origin <タグ>`） | main のマージのコミットに、リリースの番号を付ける | — |
 | ⑤-1 タグの確認 | GitHub Actions、Git（`git rev-list --first-parent`） | タグが main の本線のコミットに付いているか確かめる。違えば止める | `.github/workflows/release.yml` の「タグの確認」 |
 | ⑤-2 単体テスト・機能テスト | GitHub Actions（`ci.yml` を呼ぶ）、Vitest | ②と同じテスト。失敗したら、以降は動かない | `release.yml` の「テスト」 |
+| ⑤-2 コードスキャン | GitHub Actions（`codeql.yml` を呼ぶ）、CodeQL | ②と同じ検査を、タグのコミットで行う（テストと同時に動く）。結果は Security タブに出す | `release.yml` の「コードスキャン」 |
 | ⑤-3 イメージ作成 | Docker | `Dockerfile` からアプリのイメージを作る（OS の部品を最新にし、npm を消す） | `Dockerfile` |
 | ⑤-4 イメージスキャン | Trivy 0.77.0 | イメージの部品（OS・npm）の弱点を調べる。見つかっても止めず、⚠ の知らせを出す | `release.yml` の「イメージスキャン（Trivy）」 |
 | ⑤-4 結果を残す | GitHub Actions の Summary、codeql-action/upload-sarif | 弱点の表を実行結果のページに出し、SARIF 形式で Security タブに登録する | `release.yml` |
@@ -87,8 +91,10 @@ CI/CD の各処理で「何をしているか」と「どのツールが、何�
 | GitHub Actions | CI | ②③④⑤ | ランナー `ubuntu-24.04` |
 | actions/checkout | コードの取得 | ②③④⑤ | v7.0.1（コミット番号で固定） |
 | actions/setup-node | Node.js の用意 | ②③⑤ | v7.2.0（コミット番号で固定） |
-| CodeQL（github/codeql-action） | コードスキャン | ②③④、毎週 | v4.39.5（コミット番号で固定） |
+| CodeQL（github/codeql-action） | コードスキャン | ②③④⑤、毎週 | v4.39.5（コミット番号で固定） |
 | Trivy | イメージスキャン | ⑤-4 | 0.77.0（`public.ecr.aws/aquasecurity/trivy`） |
+| OWASP ZAP | セキュリティテスト（動いている API への攻撃） | ③ | 2.17.0（`ghcr.io/zaproxy/zaproxy`、ダイジェストで固定） |
+| actions/upload-artifact | レポートの保存 | ③ | v7.0.2（コミット番号で固定） |
 | GitHub ルールセット | マージの制御 | ③④ | — |
 | Dependabot | 部品の弱点の見張り | 常に | — |
 | Secret scanning / Push protection | 秘密の漏れを防ぐ | 常に | — |

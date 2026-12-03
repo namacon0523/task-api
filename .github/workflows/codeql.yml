@@ -1,6 +1,7 @@
 # コードスキャン（CodeQL）
 # ② すべてのブランチへの push、③ main 向けのプルリクエスト、毎週1回の定期検査で動く
 # （main への push でも動かす。main の結果が「比べる元」になり、Security タブの一覧が正しくなるため）
+# ⑤ タグ付けのときも、release.yml から呼ばれて同じ検査が動く
 name: CodeQL
 
 on:
@@ -10,6 +11,7 @@ on:
     branches: [main]
   schedule:
     - cron: "0 18 * * 0" # 毎週月曜 3:00（日本時間）
+  workflow_call: # release.yml から呼び出せるようにする
 
 permissions:
   contents: read

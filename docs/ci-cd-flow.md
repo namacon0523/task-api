@@ -2,7 +2,7 @@
 
 開発からタグ付けまでに、いつ・何が・どのツールで動くかの一覧です。手順の詳しい説明は、構築手順書（[Mac 版](manual-mac.md) / [Windows 版](manual-windows.md)）の 9〜11章を見てください。
 
-- 最終確認日：2026-12-02
+- 最終確認日：2026-12-03
 - ⑤-5〜⑦ は、クラウド移行（E4）で追加する予定です（まだ動いていません）
 
 ## 全体の流れ
@@ -11,13 +11,14 @@
    ↓ git push
 ② GitHub Actions：単体テスト・機能テスト ＋ CodeQL
    ↓ gh pr create
-③ GitHub Actions：main に仮マージした状態で、単体テスト・機能テスト ＋ CodeQL
+③ GitHub Actions：main に仮マージした状態で、単体テスト・機能テスト ＋ CodeQL ＋ セキュリティテスト（ZAP）
      ├─ 全部 ✅ → マージできる
-     └─ どれか ❌ → マージできない（main を守るルール）
+     ├─ どれか ❌ → マージできない（main を守るルール）
+     └─ ZAP で弱点が見つかっても止めない（⚠ の知らせ。人が確認する）
    ↓ マージ
 ④ main：テストは動かさない（CodeQL だけ）
    ↓ git tag v1.0.0 → git push origin v1.0.0
-⑤ GitHub Actions（Release）：タグの確認 → テスト → イメージ作成 → イメージスキャン →（予定）ECR に登録
+⑤ GitHub Actions（Release）：タグの確認 → テスト ＋ CodeQL → イメージ作成 → イメージスキャン →（予定）ECR に登録
    ↓（予定）
 ⑥ デプロイの承認（スキャン結果を見て、人が Approve）
    ↓（予定）
@@ -43,6 +44,7 @@
 |---|---|---|---|
 | ②と同じテスト（**main に仮マージした状態**で） | GitHub Actions（`ci.yml`）、Vitest | ❌ になる。PR は作られる | 9-2、9-3 |
 | コードスキャン | GitHub Actions（`codeql.yml`）、CodeQL | 問題があれば ❌ | 10-1 |
+| セキュリティテスト（アプリを起動して、外から攻撃してみる） | GitHub Actions（`ci.yml` の「セキュリティテスト（ZAP）」）、OWASP ZAP 2.17.0、`openapi.yaml` | **止めない**。⚠ の知らせを出し、結果を Summary とレポート（zap-report）に出す。**人が必ず確認する**。マージの判定には使わない | 手順書は追って追加 |
 | マージの判定 | GitHub ルールセット「main を守る」 | ❌ があるとマージできない。main が先に進んでいたら「Update branch」で取り込みが必要 | 9-4、10-1 ③ |
 
 ## ④ マージ（main への push）
@@ -57,6 +59,7 @@
 |---|---|---|---|
 | ⑤-1 タグの確認（main の本線のコミットか） | GitHub Actions（`release.yml` の「タグの確認」）、Git | 止める。以降は動かない | 10-3 |
 | ⑤-2 単体テスト・機能テスト | GitHub Actions（`release.yml` から `ci.yml` を呼ぶ）、Vitest | 止める。イメージは作らない | 10-3 |
+| ⑤-2 コードスキャン（テストと同時に動く） | GitHub Actions（`release.yml` から `codeql.yml` を呼ぶ）、CodeQL | 結果を Security タブに出す（イメージを作るかどうかには使わない） | 手順書は追って追加 |
 | ⑤-3 イメージ作成 | GitHub Actions、Docker | 止める | 10-3 |
 | ⑤-4 イメージスキャン | GitHub Actions、Trivy 0.77.0 | **止めない**。⚠ の知らせを出し、結果を Summary の表と Security タブ（SARIF）に出す。**人が必ず確認する** | 10-2、10-3 |
 | ⑤-5 ECR に登録（予定） | AWS OIDC、Amazon ECR | — | E4 で追加 |
