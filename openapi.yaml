@@ -1,0 +1,130 @@
+# task-api の API の説明書（OpenAPI 形式）
+# セキュリティテスト（OWASP ZAP）が、どの URL にどんなデータを送ればよいかを、ここから読み取る
+# API を増やしたり変えたりしたら、ここも直す
+openapi: 3.0.3
+info:
+  title: task-api
+  version: "1.2"
+servers:
+  - url: http://localhost:3100 # CI の中で起動したアプリ
+paths:
+  /health:
+    get:
+      summary: サーバーとデータベースが動いているか確かめる
+      responses:
+        "200":
+          description: 動いている
+        "503":
+          description: データベースにつながらない
+  /tasks:
+    get:
+      summary: タスクの一覧
+      responses:
+        "200":
+          description: タスクの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Task"
+    post:
+      summary: タスクを登録する
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  example: 牛乳を買う
+      responses:
+        "201":
+          description: 登録した
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: 入力が正しくない
+  /tasks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          example: 1
+    get:
+      summary: タスクを1件取得する
+      responses:
+        "200":
+          description: タスク
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: id が正しくない
+        "404":
+          description: 見つからない
+    patch:
+      summary: タスクを更新する
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  example: 牛乳を2本買う
+                done:
+                  type: boolean
+                  example: true
+      responses:
+        "200":
+          description: 更新した
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: 入力が正しくない
+        "404":
+          description: 見つからない
+    delete:
+      summary: タスクを削除する
+      responses:
+        "204":
+          description: 削除した
+        "400":
+          description: id が正しくない
+        "404":
+          description: 見つからない
+components:
+  schemas:
+    Task:
+      type: object
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+        done:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
