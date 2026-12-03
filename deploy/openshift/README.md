@@ -3,7 +3,7 @@
 | フォルダ | 中身 | だれが ・ いつ使うか |
 |---|---|---|
 | `admin/` | ⑦ で GitHub Actions が使う ServiceAccount と権限 | 人が cluster-admin で、クラスターを作るたびに1回 |
-| `app/` | アプリの Deployment ・ Service ・ Route | `release.yml` の「ROSA にデプロイ」が、タグのたびに自動で使う |
+| `app/` | アプリの Deployment ・ Service ・ Route と、RDS の証明書（ConfigMap） | `release.yml` の「ROSA にデプロイ」が、タグのたびに自動で使う |
 
 本物の秘密（RDS のパスワード、トークン）は、ここには置きません。
 
@@ -18,8 +18,10 @@ RDS の接続情報を、Secret として作ります。`<...>` は自分で置�
 
 ```bash
 oc create secret generic task-api-db -n task-api \
-  --from-literal=DATABASE_URL='postgres://<ユーザー>:<パスワード>@<RDS のエンドポイント>:5432/<DB 名>'
+  --from-literal=DATABASE_URL='postgres://<ユーザー>:<パスワード>@<RDS のエンドポイント>:5432/<DB 名>?sslmode=verify-full'
 ```
+
+`sslmode=verify-full` で、通信を暗号化し、相手が本物の RDS かも確かめます。確かめるための RDS の証明書は `app/rds-ca.yaml`（ConfigMap）にあり、環境変数 `NODE_EXTRA_CA_CERTS` でアプリに渡します。パスワードに記号が入っているときは、URL 用に変換（エンコード）してから入れます。
 
 GitHub の Environment「production」に、接続先とトークンを入れます。トークンは画面に出さずに、そのまま渡します。
 

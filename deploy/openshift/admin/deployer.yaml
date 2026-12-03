@@ -1,6 +1,6 @@
 # ⑦ のデプロイで GitHub Actions が使うアカウント（ServiceAccount）と、その権限
 # クラスターを作るたびに、cluster-admin で1回だけ oc apply する（手順は deploy/openshift/README.md）
-# できるのは、プロジェクト task-api の中の Deployment ・ Service ・ Route を作る・変えることと、様子を見ることだけ
+# できるのは、プロジェクト task-api の中の Deployment ・ Service ・ Route ・ ConfigMap を作る・変えることと、様子を見ることだけ
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -18,7 +18,7 @@ rules:
     resources: ["replicasets"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
-    resources: ["services"]
+    resources: ["services", "configmaps"] # configmaps は RDS の証明書（rds-ca.yaml）のため
     verbs: ["get", "list", "create", "patch", "update"]
   - apiGroups: ["route.openshift.io"]
     resources: ["routes", "routes/custom-host"]
