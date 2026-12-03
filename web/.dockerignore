@@ -1,0 +1,5 @@
+# イメージに入れないもの
+node_modules
+dist
+.env
+*.log

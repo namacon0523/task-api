@@ -1,4 +1,5 @@
 # Pod への入口（クラスターの中だけで使う）
+# 外からの入口（Route）は作らない。利用者は画面（task-web）の /api/… を通して使う
 apiVersion: v1
 kind: Service
 metadata:

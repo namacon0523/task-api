@@ -1,0 +1,21 @@
+:root {
+  font-family: system-ui, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  color: #1f2933;
+  background: #f5f7fa;
+}
+body { margin: 0; }
+main { max-width: 640px; margin: 40px auto; padding: 0 16px; }
+h1 { font-size: 1.6rem; }
+form label { display: block; font-weight: bold; margin-bottom: 4px; }
+.row { display: flex; gap: 8px; }
+.row input { flex: 1; padding: 8px; font-size: 1rem; border: 1px solid #9aa5b1; border-radius: 6px; }
+button { padding: 8px 16px; font-size: 1rem; border: none; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; }
+button:disabled { background: #9aa5b1; cursor: default; }
+button.delete { background: #dc2626; padding: 4px 12px; font-size: 0.9rem; }
+.error { background: #fde8e8; color: #9b1c1c; padding: 8px 12px; border-radius: 6px; }
+.count, .empty { color: #52606d; }
+ul { list-style: none; padding: 0; }
+li { display: flex; justify-content: space-between; align-items: center; background: #fff; padding: 10px 12px; margin-bottom: 8px; border-radius: 6px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+li label { display: flex; align-items: center; gap: 10px; cursor: pointer; overflow-wrap: anywhere; }
+li input { width: 18px; height: 18px; }
+li.done span { text-decoration: line-through; color: #9aa5b1; }

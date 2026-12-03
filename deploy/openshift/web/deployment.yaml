@@ -1,0 +1,59 @@
+# 画面（nginx で React を配り、/api/… を API の Service に回す）
+# ⑦ のデプロイのたびに、release-web.yml が IMAGE_PLACEHOLDER を
+# ECR のイメージ（例：<レジストリ>/task-api-web:v1.0.0）に置き換えて oc apply する
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: task-web
+  labels:
+    app: task-web
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: task-web
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0 # 新しい Pod が準備できるまで、古い Pod を止めない
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: task-web
+    spec:
+      securityContext:
+        runAsNonRoot: true # ユーザー番号は OpenShift が決める（restricted-v2）
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: IMAGE_PLACEHOLDER
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: API_URL # /api/… の回し先（API の Service。クラスターの中だけで通じる名前）
+              value: http://task-api:3100
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 128Mi

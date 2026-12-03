@@ -66,6 +66,8 @@ spec:
           env:
             - name: PORT
               value: "3100"
+            - name: TRUST_PROXY_HOPS # 前にいる中継の数（OpenShift のルーター → 画面の nginx の 2 つ）
+              value: "2"
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

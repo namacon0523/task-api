@@ -1,0 +1,197 @@
+# 画面（web/）のリリース。web-v で始まるタグ（web-v1.0.0 など）を付けたときに動く
+# （API のリリースは release.yml。v で始まるタグで動く。2つは別々に出せる）
+# タグの確認 → 画面のテスト・コードスキャン（同時に動く）→ イメージを作る → イメージスキャン
+# → ⑤-5 ECR（task-api-web）に登録 → ⑥ 人が承認（Environment「production」）→ ⑦ ROSA にデプロイ
+# イメージスキャンで弱点が見つかっても止めない。結果は必ず人が確認してから、⑥ で承認する
+name: Release（画面）
+
+on:
+  push:
+    tags: ["web-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check-tag:
+    name: タグの確認
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: コードを取ってくる（main の履歴も）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: タグが main のコミットに付いているか確かめる
+        run: |
+          git rev-list --first-parent origin/main > main-commits.txt
+          if grep -qx "$GITHUB_SHA" main-commits.txt; then
+            echo "✅ $GITHUB_REF_NAME は main のコミット（${GITHUB_SHA:0:7}）に付いています"
+          else
+            echo "::error title=タグの確認::$GITHUB_REF_NAME が main のコミットに付いていません。main にマージした後のコミットにタグを付けてください"
+            exit 1
+          fi
+
+      - name: 版の番号を取り出す（web-v1.0.0 → v1.0.0）
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#web-}"
+          if ! echo "$version" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error title=タグの確認::タグは web-v1.0.0 の形にしてください（今は $GITHUB_REF_NAME）"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: テスト
+    needs: check-tag
+    uses: ./.github/workflows/ci.yml # 画面のテスト（ci.yml と同じもの）
+    with:
+      target: web
+
+  codeql:
+    name: コードスキャン
+    needs: check-tag
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/codeql.yml
+
+  image:
+    name: イメージ作成とスキャン
+    needs: [check-tag, tests] # テストが成功したときだけ動く
+    runs-on: ubuntu-24.04
+    environment: registry # ⑤-5 で AWS に入れるのは、この Environment（決めたタグだけ）からだけ
+    permissions:
+      contents: read
+      security-events: write
+      id-token: write # ⑤-5 で GitHub の OIDC の身分証明を受け取るため
+    env:
+      IMAGE: task-web:${{ needs.check-tag.outputs.version }}
+      VERSION: ${{ needs.check-tag.outputs.version }}
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: コンテナのイメージを作る
+        run: docker build -t "$IMAGE" web
+
+      - name: イメージスキャン（Trivy）
+        id: scan
+        continue-on-error: true # 弱点が見つかっても、次のステップへ進む
+        run: |
+          status=0
+          {
+            echo "## イメージスキャン（Trivy）の結果：$IMAGE"
+            echo '```'
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+              public.ecr.aws/aquasecurity/trivy:0.77.0 \
+              image --quiet --scanners vuln --table-mode detailed \
+              --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed \
+              "$IMAGE" || status=$?
+            echo '```'
+          } > scan-result.md
+          cat scan-result.md >> "$GITHUB_STEP_SUMMARY"
+          cat scan-result.md
+          exit $status
+
+      - name: 弱点が見つかったことを知らせる
+        if: steps.scan.outcome == 'failure'
+        run: echo "::warning title=イメージスキャン::深刻度の高い弱点が見つかりました。実行結果のページ（Summary）と Security タブを必ず確認してください"
+
+      - name: スキャン結果を SARIF 形式で作る
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+            -v "$PWD:/work" \
+            public.ecr.aws/aquasecurity/trivy:0.77.0 \
+            image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --format sarif --output /work/trivy.sarif \
+            "$IMAGE"
+
+      - name: スキャン結果を Security タブに登録する
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-web-image # API のイメージの結果とは分けて登録する
+
+      # ---------- ⑤-5 ECR に登録 ----------
+      - name: AWS に入る（OIDC。鍵は置かない）
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }} # task-api-github-ecr-push（ECR の task-api と task-api-web への push だけ）
+          aws-region: ap-northeast-1
+          mask-aws-account-id: true # アカウント番号をログに出さない（公開リポジトリのため）
+
+      - name: ⑤-5 ECR に登録する
+        env:
+          ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+          docker tag "$IMAGE" "$ECR_REGISTRY/task-api-web:$VERSION"
+          docker push "$ECR_REGISTRY/task-api-web:$VERSION"
+          echo "✅ ECR に task-api-web:$VERSION を登録しました" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------- ⑥ 承認 → ⑦ ROSA にデプロイ ----------
+  deploy:
+    name: ROSA にデプロイ
+    needs: [check-tag, image]
+    runs-on: ubuntu-24.04
+    environment: production # ⑥ 承認者が Approve するまで、このジョブは始まらない
+    permissions:
+      contents: read
+    env:
+      IMAGE: ${{ secrets.ECR_REGISTRY }}/task-api-web:${{ needs.check-tag.outputs.version }}
+      OC_SERVER: ${{ secrets.OC_SERVER }}
+      OC_TOKEN: ${{ secrets.OC_TOKEN }}
+      OC_VERSION: "4.22.22"
+      OC_SHA256: dafaca983ff4a1de782fc0f281552789955a2020cdbddd8f505d16f0f7d879aa
+    steps:
+      - name: クラスターの接続情報があるか確かめる
+        id: check
+        run: |
+          if [ -z "$OC_SERVER" ] || [ -z "$OC_TOKEN" ]; then
+            echo "::warning title=ROSA にデプロイ::Environment「production」に OC_SERVER と OC_TOKEN がないので、⑦ を飛ばしました（クラスターが動いていないとき）"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: コードを取ってくる
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: oc を入れる
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          curl -fsSLo oc.tar.gz "https://mirror.openshift.com/pub/openshift-v4/clients/ocp/$OC_VERSION/openshift-client-linux-$OC_VERSION.tar.gz"
+          echo "$OC_SHA256  oc.tar.gz" | sha256sum -c -
+          tar -xzf oc.tar.gz oc
+          sudo mv oc /usr/local/bin/oc
+          oc version --client
+
+      - name: ⑦ 新しいイメージに入れ替える
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          oc login --server="$OC_SERVER" --token="$OC_TOKEN" > /dev/null
+          for f in deploy/openshift/web/*.yaml; do
+            sed "s|IMAGE_PLACEHOLDER|$IMAGE|g" "$f" | oc apply -n task-api -f -
+          done
+          oc rollout status deployment/task-web -n task-api --timeout=5m
+
+      - name: 画面と API を確かめる
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          host=$(oc get route task-web -n task-api -o jsonpath='{.spec.host}')
+          echo "::add-mask::$host" # Route の名前（クラスターの名前を含む）を、公開のログに出さない
+          curl -fsS --retry 6 --retry-delay 5 --retry-all-errors -o index.html "https://$host/"
+          grep -q '<div id="root">' index.html
+          curl -fsS --retry 6 --retry-delay 5 --retry-all-errors "https://$host/api/health" | tee health.json
+          grep -q '"status":"ok"' health.json
+          {
+            echo "✅ 画面（/）が開けました"
+            echo "✅ 画面を通して、API の /health が ok を返しました（$(cat health.json)）"
+          } >> "$GITHUB_STEP_SUMMARY"
