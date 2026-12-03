@@ -1,14 +1,15 @@
-# 利用者からの入口（HTTPS）。名前（ホスト名）は ROSA が自動で付ける
+# 利用者からの入口（HTTPS）。ここが、ただ1つの公開の URL になる
+# 名前（ホスト名）は ROSA が自動で付ける
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
-  name: task-api
+  name: task-web
   labels:
-    app: task-api
+    app: task-web
 spec:
   to:
     kind: Service
-    name: task-api
+    name: task-web
   port:
     targetPort: http
   tls:

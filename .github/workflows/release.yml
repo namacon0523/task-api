@@ -39,6 +39,8 @@ jobs:
     name: テスト
     needs: check-tag # タグが main のコミットに付いているときだけ動く
     uses: ./.github/workflows/ci.yml # 単体テストと機能テスト（ci.yml と同じもの）
+    with:
+      target: api
 
   codeql:
     name: コードスキャン
@@ -174,8 +176,12 @@ jobs:
       - name: /health を確かめる
         if: steps.check.outputs.skip != 'true'
         run: |
-          host=$(oc get route task-api -n task-api -o jsonpath='{.spec.host}')
+          # API には外からの入口（Route）がないので、画面（task-web）の Route の /api/health で確かめる
+          if ! host=$(oc get route task-web -n task-api -o jsonpath='{.spec.host}' 2>/dev/null) || [ -z "$host" ]; then
+            echo "✅ 画面がまだないので、Pod の準備の確認（readiness：/health）が通ったことで確かめました" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           echo "::add-mask::$host" # Route の名前（クラスターの名前を含む）を、公開のログに出さない
-          curl -fsS --retry 6 --retry-delay 5 --retry-all-errors "https://$host/health" | tee health.json
+          curl -fsS --retry 6 --retry-delay 5 --retry-all-errors "https://$host/api/health" | tee health.json
           grep -q '"status":"ok"' health.json
-          echo "✅ Route の /health が ok を返しました（$(cat health.json)）" >> "$GITHUB_STEP_SUMMARY"
+          echo "✅ 画面の Route を通して、API の /health が ok を返しました（$(cat health.json)）" >> "$GITHUB_STEP_SUMMARY"

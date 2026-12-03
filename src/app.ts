@@ -6,6 +6,11 @@ import { rateLimit } from "express-rate-limit";
 export const app = express();
 
 app.disable("x-powered-by"); // 使っているソフト（Express）を、外に知らせない
+
+// 前に nginx や OpenShift のルーターがいるときは、本当のアクセス元を X-Forwarded-For から読む
+// （読まないと、全員が「nginx から来た」ことになり、下の回数制限を全員で分け合ってしまう）
+// TRUST_PROXY_HOPS は、間にいる中継の数（compose は 1、ROSA は 2）。決めていなければ読まない
+app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS) || false);
 app.use(express.json()); // 送られてきた JSON を、req.body で読めるようにする
 
 // どの応答にも、ブラウザーを守るためのヘッダーを付ける

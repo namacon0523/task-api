@@ -1,0 +1,52 @@
+# 画面（React をビルドしたファイル）を配り、/api/… を API に回す nginx の設定
+# ${API_URL} は、起動のときに環境変数の値に置き換わる（例：http://task-api:3100）
+
+server_tokens off; # nginx の版を、外に知らせない
+
+server {
+    listen 8080; # root でなくても使える番号
+    server_name _;
+    root /usr/share/nginx/html;
+    client_max_body_size 16k; # タスクの登録に、大きなデータはいらない
+
+    # ブラウザーを守るためのヘッダー（どの応答にも付ける）
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header Cross-Origin-Opener-Policy "same-origin" always; # ほかのサイトの画面と、同じ窓を分け合わない
+    add_header Cross-Origin-Embedder-Policy "require-corp" always; # ほかのサイトのものを、許可なく埋め込まない
+    add_header Cross-Origin-Resource-Policy "same-origin" always; # ほかのサイトから読み込ませない
+
+    # OpenShift が「動いているか」を確かめる場所
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # /api/tasks → API の /tasks（先頭の /api を外して渡す）
+    location /api/ {
+        proxy_pass ${API_URL}/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; # 本当のアクセス元を API に伝える
+        proxy_hide_header X-Content-Type-Options; # 上で付けるので、二重にしない
+        proxy_hide_header Cross-Origin-Resource-Policy; # 同上
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
+    }
+
+    # 名前にハッシュが付いたファイルは、中身が変わると名前も変わるので、長く覚えさせてよい
+    location /assets/ {
+        expires 1y;
+        try_files $uri =404;
+    }
+
+    # それ以外は index.html を返す（毎回、新しいものを取りに来させる）
+    location / {
+        expires -1;
+        try_files $uri $uri/ /index.html;
+    }
+}

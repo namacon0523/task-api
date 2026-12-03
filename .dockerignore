@@ -1,7 +1,8 @@
-# イメージに入れないもの
+# イメージに入れないもの（web/ は画面の別のアプリ。web/Dockerfile で別に作る）
 node_modules
 dist
 test
 .env
 .git
 *.log
+web
