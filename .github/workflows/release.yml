@@ -175,6 +175,7 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         run: |
           host=$(oc get route task-api -n task-api -o jsonpath='{.spec.host}')
+          echo "::add-mask::$host" # Route の名前（クラスターの名前を含む）を、公開のログに出さない
           curl -fsS --retry 6 --retry-delay 5 --retry-all-errors "https://$host/health" | tee health.json
           grep -q '"status":"ok"' health.json
-          echo "✅ https://$host/health が ok を返しました" >> "$GITHUB_STEP_SUMMARY"
+          echo "✅ Route の /health が ok を返しました（$(cat health.json)）" >> "$GITHUB_STEP_SUMMARY"
