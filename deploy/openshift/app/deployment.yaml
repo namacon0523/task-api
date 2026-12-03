@@ -26,6 +26,10 @@ spec:
         runAsNonRoot: true # ユーザー番号は OpenShift が決める（restricted-v2）
         seccompProfile:
           type: RuntimeDefault
+      volumes:
+        - name: rds-ca
+          configMap:
+            name: task-api-rds-ca # RDS の証明書（rds-ca.yaml）
       # アプリを起動する前に、テーブルを作る（db/schema.sql は「すでにあれば何もしない」作り）
       initContainers:
         - name: migrate
@@ -37,6 +41,12 @@ spec:
                 secretKeyRef:
                   name: task-api-db # RDS の接続情報（Git には置かない。手で作る）
                   key: DATABASE_URL
+            - name: NODE_EXTRA_CA_CERTS # Node.js に RDS の証明書を信頼させる（sslmode=verify-full のため）
+              value: /etc/rds-ca/rds-ca.pem
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/rds-ca
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -61,6 +71,12 @@ spec:
                 secretKeyRef:
                   name: task-api-db
                   key: DATABASE_URL
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/rds-ca/rds-ca.pem
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/rds-ca
+              readOnly: true
           # 準備ができたか：/health（DB にもつながるか）で確かめる
           readinessProbe:
             httpGet:
