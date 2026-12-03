@@ -1,0 +1,86 @@
+# アプリ本体（⑦ のデプロイのたびに、release.yml が IMAGE_PLACEHOLDER を
+# ECR のイメージ（例：<レジストリ>/task-api:v1.0.2）に置き換えて oc apply する）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: task-api
+  labels:
+    app: task-api
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: task-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0 # 新しい Pod が準備できるまで、古い Pod を止めない
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: task-api
+    spec:
+      securityContext:
+        runAsNonRoot: true # ユーザー番号は OpenShift が決める（restricted-v2）
+        seccompProfile:
+          type: RuntimeDefault
+      # アプリを起動する前に、テーブルを作る（db/schema.sql は「すでにあれば何もしない」作り）
+      initContainers:
+        - name: migrate
+          image: IMAGE_PLACEHOLDER
+          command: ["node", "dist/migrate.js"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: task-api-db # RDS の接続情報（Git には置かない。手で作る）
+                  key: DATABASE_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+      containers:
+        - name: app
+          image: IMAGE_PLACEHOLDER
+          ports:
+            - name: http
+              containerPort: 3100
+          env:
+            - name: PORT
+              value: "3100"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: task-api-db
+                  key: DATABASE_URL
+          # 準備ができたか：/health（DB にもつながるか）で確かめる
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          # 生きているか：ポートが開いているかだけ確かめる（DB が止まっても、アプリを再起動させない）
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
