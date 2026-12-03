@@ -20,6 +20,15 @@ describe("parseId（id のチェック）", () => {
     expect(parseId("abc")).toBeNull();
     expect(parseId("")).toBeNull();
   });
+
+  it("データベースに入る一番大きい数（2147483647）までなら、その数を返す", () => {
+    expect(parseId("2147483647")).toBe(2147483647);
+  });
+
+  it("データベースに入らないほど大きければ null", () => {
+    expect(parseId("2147483648")).toBeNull();
+    expect(parseId("470288847678943623")).toBeNull();
+  });
 });
 
 describe("isValidTitle（title のチェック）", () => {
@@ -39,6 +48,10 @@ describe("isValidTitle（title のチェック）", () => {
 
   it("前後の空白は数えない", () => {
     expect(isValidTitle(`  ${"a".repeat(200)}  `)).toBe(true);
+  });
+
+  it("見えない文字の NUL（\\u0000）が入っていたら false", () => {
+    expect(isValidTitle("牛乳\u0000を買う")).toBe(false);
   });
 
   it("文字列でなければ false", () => {

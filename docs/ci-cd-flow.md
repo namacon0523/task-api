@@ -29,14 +29,14 @@
 | 処理 | ツール | 失敗したとき | 手順書 |
 |---|---|---|---|
 | ブランチを作って直す | Git、VS Code | — | 11章 |
-| 単体テスト（`npm run test:unit`、DB なし、9件） | Vitest | 止めない。作業を続けられる | 9-1 ⑧、11章 |
-| （任意）全部のテスト（`npm test`、36件） | Vitest、Docker（`db` コンテナ） | 同上 | 9-1 ⑧ |
+| 単体テスト（`npm run test:unit`、DB なし、12件） | Vitest | 止めない。作業を続けられる | 9-1 ⑧、11章 |
+| （任意）全部のテスト（`npm test`、42件） | Vitest、Docker（`db` コンテナ） | 同上 | 9-1 ⑧ |
 
 ## ② feature ブランチへの push
 | 処理 | ツール | 失敗したとき | 手順書 |
 |---|---|---|---|
 | 単体テスト | GitHub Actions（`ci.yml` の「単体テスト」）、Vitest | そのジョブの残りのステップは動かない。push は完了する | 9-2 |
-| 型チェック・ビルド → 機能テスト（27件、使い捨ての DB） | GitHub Actions（`ci.yml` の「機能テスト」）、TypeScript、Vitest、PostgreSQL（`services`） | 同上 | 9-2 |
+| 型チェック・ビルド → 機能テスト（30件、使い捨ての DB） | GitHub Actions（`ci.yml` の「機能テスト」）、TypeScript、Vitest、PostgreSQL（`services`） | 同上 | 9-2 |
 | コードスキャン | GitHub Actions（`codeql.yml`）、CodeQL | 結果を Security タブに出す | 10-1 |
 
 ## ③ main 向けのプルリクエスト

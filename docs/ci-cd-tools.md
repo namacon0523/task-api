@@ -12,8 +12,8 @@ CI/CD の各処理で「何をしているか」と「どのツールが、何�
 |---|---|---|---|
 | ブランチを作る | Git | 作業用のブランチ（`git switch -c`）を作り、main と分けて作業する | — |
 | コードを書く | VS Code | 編集・保存 | — |
-| 単体テスト | Vitest | DB を使わずに、関数（`parseId`・`isValidTitle`）だけを確かめる（9件） | `vitest.config.ts` の `unit`、`test/unit/` |
-| 全部のテスト（任意） | Vitest、Docker Compose、PostgreSQL | 手元の `db` コンテナのテスト用 DB（`taskdb_test`）を使って、API を通しで確かめる（36件） | `vitest.config.ts` の `functional`、`test/functional/`、`.env` |
+| 単体テスト | Vitest | DB を使わずに、関数（`parseId`・`isValidTitle`）だけを確かめる（12件） | `vitest.config.ts` の `unit`、`test/unit/` |
+| 全部のテスト（任意） | Vitest、Docker Compose、PostgreSQL | 手元の `db` コンテナのテスト用 DB（`taskdb_test`）を使って、API を通しで確かめる（42件） | `vitest.config.ts` の `functional`、`test/functional/`、`.env` |
 
 ## ② feature ブランチへの push
 | 処理 | ツール | ツールがすること | 設定・ファイル |
@@ -25,7 +25,7 @@ CI/CD の各処理で「何をしているか」と「どのツールが、何�
 | 単体テスト | Vitest | ①と同じ単体テスト | `ci.yml` の「単体テスト」 |
 | テスト用の DB を用意する | PostgreSQL 17（`services`） | このジョブの間だけ動く、使い捨ての DB | `ci.yml` の `services: db` |
 | 型チェックとビルド | TypeScript（`tsc`） | 型の間違いを見つけ、JavaScript に変換する | `tsconfig.json` |
-| 機能テスト | Vitest、supertest | 使い捨ての DB で API を呼んで確かめる（27件） | `ci.yml` の「機能テスト」 |
+| 機能テスト | Vitest、supertest | 使い捨ての DB で API を呼んで確かめる（30件） | `ci.yml` の「機能テスト」 |
 | コードスキャン | CodeQL（codeql-action v4.39.5） | 自分で書いたコードの弱点（SQL インジェクションなど）を探し、Security タブに出す | `.github/workflows/codeql.yml` |
 
 ## ③ main 向けのプルリクエスト
