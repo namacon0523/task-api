@@ -14,14 +14,14 @@ oc new-project task-api
 oc apply -n task-api -f deploy/openshift/admin/
 ```
 
-RDS の接続情報を、Secret として作ります。`<...>` は自分で置き換えます。
+RDS にアプリ用のユーザー `taskapp_app` を作り、接続情報を Secret `task-api-db` に入れます（パスワードは画面に出ません）。
 
 ```bash
-oc create secret generic task-api-db -n task-api \
-  --from-literal=DATABASE_URL='postgres://<ユーザー>:<パスワード>@<RDS のエンドポイント>:5432/<DB 名>?sslmode=verify-full'
+AWS_PROFILE=<AWS のプロファイル> bash deploy/openshift/admin/setup-db-user.sh
 ```
 
-`sslmode=verify-full` で、通信を暗号化し、相手が本物の RDS かも確かめます。確かめるための RDS の証明書は `app/rds-ca.yaml`（ConfigMap）にあり、環境変数 `NODE_EXTRA_CA_CERTS` でアプリに渡します。パスワードに記号が入っているときは、URL 用に変換（エンコード）してから入れます。
+- RDS の管理者パスワードは Secrets Manager が 7 日ごとに変えるので、アプリには使わせません
+- 接続文字列は `?sslmode=verify-full` 付きです。通信を暗号化し、相手が本物の RDS かも確かめます。確かめるための RDS の証明書は `app/rds-ca.yaml`（ConfigMap）にあり、環境変数 `NODE_EXTRA_CA_CERTS` でアプリに渡します
 
 GitHub の Environment「production」に、接続先とトークンを入れます。トークンは画面に出さずに、そのまま渡します。
 

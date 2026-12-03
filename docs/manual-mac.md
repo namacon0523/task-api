@@ -2,12 +2,12 @@
 
 > Windows の人は [manual-windows.md](manual-windows.md) を見てください。
 
-TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API を、**Docker のコンテナで動かし**、**GitHub Actions** で単体テスト・機能テスト・コードスキャン（CodeQL）・イメージスキャン（Trivy）を自動で動かすところまでを作る手順です。上から順に実行すれば、同じ環境を再現できます。
+TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API を、**Docker のコンテナで動かし**、**GitHub Actions** で単体テスト・機能テスト・コードスキャン（CodeQL）・イメージスキャン（Trivy）を自動で動かし、AWS の ROSA（OpenShift）と RDS に、承認つきでデプロイするところまでを作る手順です。上から順に実行すれば、同じ環境を再現できます。
 
 - 対象：チームのメンバー（Mac）
 - 所要時間：約 2〜3 時間（CodeQL の検査待ちを含む）
-- 最終確認日：2026-12-02（アプリ v1.2 / CI は GitHub Actions）
-- 範囲：PC の上で動かすところまで（A・B）。クラウド（AWS / ROSA）に載せる手順（C）は、作業が終わってから書き足します
+- 最終確認日：2026-12-03（アプリ v1.2 / CI は GitHub Actions / デプロイ先は ROSA ＋ RDS）
+- 範囲：PC の上で作る（A）→ GitHub で自動のテストとスキャン（B）→ クラウドに載せる（C）
 
 > ⚠️ このリポジトリは**公開**です。手順の中の `<GitHubユーザー名>` や `<自分で決めたパスワード>` のような `<...>` は、自分の値に置き換えてください。**本物のパスワードやトークンを、このリポジトリのファイルに書かないでください。**
 
@@ -25,9 +25,10 @@ TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API �
 8. [B2：Code Scanning と Dependabot を有効にする](#8-b2code-scanning-と-dependabot-を有効にする)
 9. [B3：テストを分けて、GitHub Actions で動かす（CI）](#9-b3テストを分けてgithub-actions-で動かすci)
 10. [B4：CodeQL とタグ付け（リリース）](#10-b4codeql-とタグ付けリリース)
-11. [日常の作業](#11-日常の作業)
-12. [動作確認チェックリスト](#12-動作確認チェックリスト)
-13. [トラブルシューティング](#13-トラブルシューティング)
+11. [C：クラウドに乗せる（ECR ・ RDS ・ ROSA）](#11-cクラウドに乗せるecr--rds--rosa)
+12. [日常の作業](#12-日常の作業)
+13. [動作確認チェックリスト](#13-動作確認チェックリスト)
+14. [トラブルシューティング](#14-トラブルシューティング)
 
 ---
 
@@ -48,7 +49,11 @@ TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API �
    ↓ git tag v1.0.0 → git push origin v1.0.0
 ⑤ GitHub Actions（Release）：タグの確認 → テスト ＋ CodeQL → イメージ作成 → イメージスキャン（Trivy）
      └─ 結果を Summary と Security タブに出す（弱点があっても止めない。人が必ず確かめる）
-   ↓（C 章で足す）ECR に登録 → ROSA にデプロイ
+     → ⑤-5 ECR に登録
+   ↓
+⑥ 人が承認（GitHub の Environment「production」）
+   ↓
+⑦ ROSA にデプロイ：入れ替え → 完了を待つ → /health を確かめる（データは RDS）
 ```
 
 ### 動いているもの
@@ -96,7 +101,10 @@ task-api/
 ├── .github/workflows/
 │   ├── ci.yml        … 単体テスト・機能テスト（② push / ③ PR）、セキュリティテスト（③ PR のみ）
 │   ├── codeql.yml    … コードスキャン（CodeQL）
-│   └── release.yml   … タグ付け（⑤ テスト・CodeQL → イメージ → Trivy）
+│   └── release.yml   … タグ付け（⑤ テスト・CodeQL → イメージ → Trivy → ECR）→ ⑥ 承認 → ⑦ デプロイ
+├── deploy/openshift/
+│   ├── app/          … アプリの Deployment ・ Service ・ Route ・ RDS の証明書
+│   └── admin/        … ⑦ 用のアカウントと権限、DB ユーザーを作るスクリプト
 ├── openapi.yaml      … API の説明書（セキュリティテストの ZAP が読む）
 ├── vitest.config.ts
 ├── Dockerfile        … アプリのイメージの作り方
@@ -221,7 +229,7 @@ npm run dev
 ```
 `タスク管理API 起動: http://localhost:3100` と表示されたら、ブラウザで http://localhost:3100/health を開きます。`{"status":"ok"}` と表示されれば成功です。確認したら `Ctrl + C` で止めます。
 
-> ⚠️ `npm run dev` と `npm start` は、**同じ 3100 番**を使います。前に起動したものを止めずに次を起動すると、新しいコードが動きません（[13-1](#13-1-cannot-post-tasks-の-html-が返る新しいコードが動かない)）。
+> ⚠️ `npm run dev` と `npm start` は、**同じ 3100 番**を使います。前に起動したものを止めずに次を起動すると、新しいコードが動きません（[14-1](#14-1-cannot-post-tasks-の-html-が返る新しいコードが動かない)）。
 
 ---
 
@@ -266,7 +274,7 @@ code .env
 `<自分で決めたパスワード>` を、**2か所とも同じ**パスワードに書き換えて保存します。
 - 英数字だけにする（`@` や `:` などの記号は、`DATABASE_URL` の中で特別な意味を持つため）
 - PC の中だけで使う練習用なので、ふだん使っているパスワードとは別のものにする
-- **`.env.example` の方には、本物のパスワードを書かない**（公開されるファイルです。[13-6](#13-6-envexample-に本物のパスワードを書いてしまった)）
+- **`.env.example` の方には、本物のパスワードを書かない**（公開されるファイルです。[14-6](#14-6-envexample-に本物のパスワードを書いてしまった)）
 
 ### 3-4. `compose.yaml`（db だけの形）
 ```bash
@@ -1159,7 +1167,7 @@ cd ~/Desktop/task-api
 git init
 git branch -m main
 ```
-`hint: ...` という表示は、ブランチ名についてのおすすめの案内です。エラーではありません（[13-7](#13-7-git-init-で-hint-や-reinitialized-と表示される)）。
+`hint: ...` という表示は、ブランチ名についてのおすすめの案内です。エラーではありません（[14-7](#14-7-git-init-で-hint-や-reinitialized-と表示される)）。
 
 ### 7-2. このリポジトリだけ、メールアドレスを GitHub の noreply アドレスにする
 コミットには、記録した人のメールアドレスが入ります。**公開リポジトリでは、それを誰でも見られます。**
@@ -1204,7 +1212,7 @@ DB の住所が書かれた行を、上げる予定のファイルの中から�
 ```bash
 git grep --cached -n "postgres://"
 ```
-表示された行のパスワードの部分が、すべて **`<自分で決めたパスワード>`** か **`${POSTGRES_PASSWORD}`** になっていれば OK です。本物のパスワードが見えたら、そのファイルを直して `git add` し直します（[13-6](#13-6-envexample-に本物のパスワードを書いてしまった)）。
+表示された行のパスワードの部分が、すべて **`<自分で決めたパスワード>`** か **`${POSTGRES_PASSWORD}`** になっていれば OK です。本物のパスワードが見えたら、そのファイルを直して `git add` し直します（[14-6](#14-6-envexample-に本物のパスワードを書いてしまった)）。
 
 ### 7-4. コミットして、公開リポジトリを作る
 ```bash
@@ -1941,7 +1949,7 @@ jobs:
 | `security-events: write` | スキャンの結果を Security タブに登録するための権限。このジョブ（と「コードスキャン」）だけに渡す |
 | `workflow_call`（`codeql.yml`） | `release.yml` から、同じ CodeQL の検査を呼び出せるようにする |
 
-> 💡 ここで作ったイメージは、まだどこにも登録しません。クラウド（ECR）への登録と、ROSA へのデプロイ（人の承認つき）は、C 章で足します。
+> 💡 ここで作ったイメージは、まだどこにも登録しません。クラウド（ECR）への登録と、ROSA へのデプロイ（人の承認つき）は、11 章（C）で足します。
 
 push して PR を作り、✅ を確かめてからマージします。
 ```bash
@@ -2486,7 +2494,888 @@ git pull
 
 ---
 
-## 11. 日常の作業
+## 11. C：クラウドに乗せる（ECR ・ RDS ・ ROSA）
+
+タグを付けると、イメージを **Amazon ECR** に登録し（⑤-5）、人が承認してから（⑥）、**ROSA（Red Hat OpenShift Service on AWS）** のアプリを入れ替えます（⑦）。データは **Amazon RDS for PostgreSQL** に保存します。
+
+この章のコマンドは、ターミナル（zsh）で実行します。
+
+| 手順 | 内容 | 作るもの（月額の目安） |
+|---|---|---|
+| 11-1 | 道具と、AWS ・ クラスターへのログイン | — |
+| 11-2 | ECR のリポジトリを作る | ECR（1 ドル未満） |
+| 11-3 | GitHub の OIDC と IAM ロールを作る（鍵を置かない） | IAM（無料） |
+| 11-4 | GitHub の Environment と Secret を作る | Environment ×2（無料） |
+| 11-5 | RDS 用の VPC を作り、ROSA の VPC とつなぐ | VPC ・ ピアリング（無料） |
+| 11-6 | RDS を作る | RDS（約 21 ドル）・ Secrets Manager（約 0.4 ドル） |
+| 11-7 | ROSA のマニフェストと、`release.yml` の ⑤-5 ・ ⑥ ・ ⑦ を書く | — |
+| 11-8 | クラスターを作るたびにやること | — |
+| 11-9 | タグを付けて、デプロイまで通す | — |
+| 11-10 | 片付けるとき | — |
+
+新しく作るものは、合計で**約 22 ドル / 月**です（料金は 2026-12-01 時点の東京リージョン・オンデマンド料金。通信料は含まない）。
+
+```
+GitHub Actions（AWS の外）
+  ├─ ⑤-5 OIDC で一時的な権限 → ECR に push（443）
+  └─ ⑥ 承認 → ⑦ oc で ROSA の API へ（443）
+ROSA の VPC（10.0.0.0/16）                    RDS 用の VPC（10.1.0.0/16）
+  └─ ワーカー（10.0.1.0/24）── ピアリング ──→ RDS（5432、証明書を確かめる）
+       └─ ECR からイメージを取得
+```
+
+> ⚠️ この章では AWS にお金のかかるものを作ります。共有のアカウントなら、作る前にチームの了解を取ります。本物の秘密（パスワード、トークン、アカウント番号）は、チャットや Git に貼らないでください。
+
+### 11-1. 道具と、AWS ・ クラスターへのログイン
+
+```bash
+brew install awscli openshift-cli
+```
+
+| 道具 | 確かめるコマンド | この手順書で試した版 |
+|---|---|---|
+| AWS CLI | `aws --version` | 2 |
+| OpenShift CLI（oc） | `oc version --client` | 4.22.22（クラスターと同じ版） |
+| GitHub CLI | `gh --version` | 2.103 |
+
+AWS にログインします（ブラウザが開きます）。この章では、プロファイル名を `<AWS のプロファイル>`、リージョンを東京（`ap-northeast-1`）とします。
+
+```bash
+aws login --profile <AWS のプロファイル>
+export AWS_PROFILE=<AWS のプロファイル>
+export AWS_REGION=ap-northeast-1
+aws sts get-caller-identity --query Arn --output text
+```
+
+クラスターを作った人から、API の URL と cluster-admin のパスワードを受け取り、**自分のターミナルで**ログインします（パスワードは聞かれたときに入力します）。
+
+```bash
+oc login <API の URL> -u cluster-admin
+oc get nodes
+```
+
+ワーカーが `Ready` なら OK です。この章のコマンドは、`cd ~/Desktop/task-api` してから実行します。
+
+### 11-2. ECR のリポジトリを作る
+```bash
+aws ecr create-repository --repository-name task-api \
+  --image-tag-mutability IMMUTABLE \
+  --image-scanning-configuration scanOnPush=true \
+  --encryption-configuration encryptionType=AES256 \
+  --tags Key=Project,Value=task-api
+aws ecr put-lifecycle-policy --repository-name task-api --lifecycle-policy-text \
+  '{"rules":[{"rulePriority":1,"description":"untagged 7 days","selection":{"tagStatus":"untagged","countType":"sinceImagePushed","countUnit":"days","countNumber":7},"action":{"type":"expire"}}]}'
+```
+
+| 設定 | 理由 |
+|---|---|
+| `IMMUTABLE` | 同じタグ（`v1.0.3` など）で、中身の違うイメージを登録できないようにする |
+| `scanOnPush=true` | Trivy に加えて、AWS 側でも弱点を調べる |
+| ライフサイクル | タグのないイメージを 7 日で消して、保管料を増やさない |
+
+ROSA のワーカーが、このリポジトリからイメージを取れるようにします。
+
+```bash
+ACCT=$(aws sts get-caller-identity --query Account --output text)
+cat > /tmp/ecr-policy.json <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Sid": "RosaWorkersPull",
+    "Effect": "Allow",
+    "Principal": { "AWS": "arn:aws:iam::${ACCT}:role/ManagedOpenShift-HCP-ROSA-Worker-Role" },
+    "Action": ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"]
+  }]
+}
+EOF
+aws ecr set-repository-policy --repository-name task-api --policy-text file:///tmp/ecr-policy.json
+```
+
+> 💡 ROSA のワーカーの標準の権限（`ROSAWorkerInstancePolicy`）は、`red-hat-managed=true` の印が付いたリポジトリしか読めません。この設定がないと、⑦ で `ImagePullBackOff` になります（[14-25](#14-25-⑦-で-pod-が-imagepullbackoff-になるnot-authorized-to-perform-ecrbatchgetimage)）。ワーカーのロールの名前は、クラスターを作り直しても変わりません。
+
+### 11-3. GitHub の OIDC と IAM ロールを作る
+GitHub Actions が、**鍵を置かずに**、その場かぎりの権限で AWS に入れるようにします（OIDC）。
+
+**① GitHub が身分証明に使う名前（sub）を確かめる**
+```bash
+gh api repos/<GitHub のユーザー名>/task-api/actions/oidc/customization/sub
+```
+`"use_immutable_subject":true` と出たら、sub は `repo:<ユーザー名>@<ユーザー ID>/task-api@<リポジトリ ID>:…` の形です。表示された `sub_claim_prefix` の値を、次の `PREFIX` に入れます。
+
+```bash
+PREFIX='<表示された sub_claim_prefix の値>'   # 例：repo:yourname@12345678/task-api@987654321
+```
+`use_immutable_subject` がない（古い形）なら、`PREFIX='repo:<ユーザー名>/task-api'` にします。
+
+**② OIDC プロバイダーとロールを作る**
+```bash
+ACCT=$(aws sts get-caller-identity --query Account --output text)
+aws iam create-open-id-connect-provider \
+  --url https://token.actions.githubusercontent.com \
+  --client-id-list sts.amazonaws.com
+cat > /tmp/trust.json <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "Federated": "arn:aws:iam::${ACCT}:oidc-provider/token.actions.githubusercontent.com" },
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": {
+      "StringEquals": {
+        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+        "token.actions.githubusercontent.com:sub": "${PREFIX}:environment:registry"
+      }
+    }
+  }]
+}
+EOF
+cat > /tmp/perm.json <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Sid": "EcrLogin", "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*" },
+    { "Sid": "PushTaskApiOnly", "Effect": "Allow",
+      "Action": ["ecr:BatchCheckLayerAvailability","ecr:InitiateLayerUpload","ecr:UploadLayerPart","ecr:CompleteLayerUpload","ecr:PutImage","ecr:BatchGetImage","ecr:DescribeImages"],
+      "Resource": "arn:aws:ecr:ap-northeast-1:${ACCT}:repository/task-api" }
+  ]
+}
+EOF
+aws iam create-role --role-name task-api-github-ecr-push \
+  --assume-role-policy-document file:///tmp/trust.json --max-session-duration 3600
+aws iam put-role-policy --role-name task-api-github-ecr-push \
+  --policy-name ecr-push-task-api --policy-document file:///tmp/perm.json
+```
+OIDC プロバイダーがすでにあると `EntityAlreadyExists` と出ます。アカウントに1つあればよいので、そのまま次に進みます。
+
+| 決めごと | 理由 |
+|---|---|
+| 使えるのは Environment `registry` のジョブだけ | `registry` は `v*` のタグからしか動かない（11-4）。ブランチや PR からは AWS に入れない |
+| できるのは ECR の `task-api` への push だけ | ほかのリポジトリの消去や、ほかのサービスには触れない |
+
+### 11-4. GitHub の Environment と Secret を作る
+| Environment | 承認 | 動ける場所 | 使うジョブ |
+|---|---|---|---|
+| `registry` | なし | `v*` のタグだけ | イメージ作成とスキャン（⑤-5 ECR に登録） |
+| `production` | **あり（承認者が Approve するまで止まる）** | `v*` のタグだけ | ROSA にデプロイ（⑦） |
+
+```bash
+REPO=<GitHub のユーザー名>/task-api
+MY_ID=$(gh api user --jq .id)
+echo '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
+  | gh api -X PUT repos/$REPO/environments/registry --input -
+echo "{\"prevent_self_review\":false,\"reviewers\":[{\"type\":\"User\",\"id\":$MY_ID}],\"deployment_branch_policy\":{\"protected_branches\":false,\"custom_branch_policies\":true}}" \
+  | gh api -X PUT repos/$REPO/environments/production --input -
+gh api -X POST repos/$REPO/environments/registry/deployment-branch-policies -f name='v*' -f type=tag
+gh api -X POST repos/$REPO/environments/production/deployment-branch-policies -f name='v*' -f type=tag
+```
+`prevent_self_review: false` は、1人で試すとき、自分のタグを自分で承認できるようにするためです。チームで使うときは、承認者を足して `true` にします。
+
+アカウント番号を含む値は、Git に書かずに Secret に入れます（画面に出さずに、そのまま渡します）。
+
+```bash
+ACCT=$(aws sts get-caller-identity --query Account --output text)
+printf '%s' "arn:aws:iam::${ACCT}:role/task-api-github-ecr-push" | gh secret set AWS_ROLE_ARN --env registry -R $REPO
+printf '%s' "${ACCT}.dkr.ecr.ap-northeast-1.amazonaws.com" | gh secret set ECR_REGISTRY -R $REPO
+```
+
+### 11-5. RDS 用の VPC を作り、ROSA の VPC とつなぐ
+RDS は、ROSA とは**別の VPC** に置きます。クラスターや ROSA の VPC を作り直しても、データが残るようにするためです。2つの VPC は **VPC ピアリング**（インターネットを通らない、VPC どうしの専用の道）でつなぎます。
+
+**① ROSA の VPC を調べる**
+```bash
+aws ec2 describe-vpcs --query 'Vpcs[].[VpcId,CidrBlock,Tags[?Key==`Name`]|[0].Value]' --output text
+aws service-quotas get-service-quota --service-code vpc --quota-code L-F678F1CE --query 'Quota.Value'
+```
+VPC の数が上限（ふつう 5）に届いていたら、新しい VPC は作れません（[14-30](#14-30-vpc-を作れないvpclimitexceeded)）。ROSA の VPC の ID と、ワーカーのサブネット（プライベート）のルートテーブルを調べます。
+
+```bash
+ROSA_VPC=<ROSA の VPC の ID>
+aws ec2 describe-subnets --filters Name=vpc-id,Values=$ROSA_VPC \
+  --query 'Subnets[].[SubnetId,CidrBlock,AvailabilityZone,Tags[?Key==`Name`]|[0].Value]' --output text
+ROSA_RT=$(aws ec2 describe-route-tables --filters Name=association.subnet-id,Values=<ワーカーのサブネットの ID> \
+  --query 'RouteTables[0].RouteTableId' --output text)
+WORKER_CIDR=<ワーカーのサブネットの CIDR>   # 例：10.0.1.0/24
+```
+新しい VPC の CIDR（ここでは `10.1.0.0/16`）は、ROSA の VPC やほかの VPC と重ならないものにします。
+
+**② VPC ・ サブネット ・ ピアリング ・ 道順を作る**
+```bash
+T='{Key=Project,Value=task-api}'
+VPC=$(aws ec2 create-vpc --cidr-block 10.1.0.0/16 \
+  --tag-specifications "ResourceType=vpc,Tags=[{Key=Name,Value=task-api-db-vpc},${T}]" --query Vpc.VpcId --output text)
+aws ec2 modify-vpc-attribute --vpc-id "$VPC" --enable-dns-support '{"Value":true}'
+aws ec2 modify-vpc-attribute --vpc-id "$VPC" --enable-dns-hostnames '{"Value":true}'
+SA=$(aws ec2 create-subnet --vpc-id "$VPC" --cidr-block 10.1.1.0/24 --availability-zone ap-northeast-1a \
+  --tag-specifications "ResourceType=subnet,Tags=[{Key=Name,Value=task-api-db-private-1a},${T}]" --query Subnet.SubnetId --output text)
+SC=$(aws ec2 create-subnet --vpc-id "$VPC" --cidr-block 10.1.2.0/24 --availability-zone ap-northeast-1c \
+  --tag-specifications "ResourceType=subnet,Tags=[{Key=Name,Value=task-api-db-private-1c},${T}]" --query Subnet.SubnetId --output text)
+PCX=$(aws ec2 create-vpc-peering-connection --vpc-id "$VPC" --peer-vpc-id "$ROSA_VPC" \
+  --tag-specifications "ResourceType=vpc-peering-connection,Tags=[{Key=Name,Value=task-api-db-to-rosa},${T}]" \
+  --query VpcPeeringConnection.VpcPeeringConnectionId --output text)
+aws ec2 accept-vpc-peering-connection --vpc-peering-connection-id "$PCX"
+RT=$(aws ec2 describe-route-tables --filters Name=vpc-id,Values="$VPC" Name=association.main,Values=true \
+  --query 'RouteTables[0].RouteTableId' --output text)
+aws ec2 create-route --route-table-id "$RT" --destination-cidr-block "$WORKER_CIDR" --vpc-peering-connection-id "$PCX"
+aws ec2 create-route --route-table-id "$ROSA_RT" --destination-cidr-block 10.1.0.0/16 --vpc-peering-connection-id "$PCX"
+```
+
+| 作るもの | 内容 |
+|---|---|
+| VPC `task-api-db-vpc` | インターネットへの出口（IGW ・ NAT）は作らない |
+| サブネット 1a ・ 1c | RDS の DB サブネットグループは、2つ以上の AZ が条件 |
+| 道順（ルート） | 新しい VPC：ワーカーのサブネットへはピアリング。ROSA の VPC：`10.1.0.0/16` へはピアリング（ROSA の VPC を変えるのは、この1行だけ） |
+
+### 11-6. RDS を作る
+```bash
+SG=$(aws ec2 create-security-group --group-name task-api-rds --vpc-id "$VPC" \
+  --description "task-api RDS: 5432 from ROSA worker subnet only" --query GroupId --output text)
+aws ec2 authorize-security-group-ingress --group-id "$SG" \
+  --ip-permissions "IpProtocol=tcp,FromPort=5432,ToPort=5432,IpRanges=[{CidrIp=${WORKER_CIDR},Description=ROSA workers}]"
+aws ec2 revoke-security-group-egress --group-id "$SG" --ip-permissions 'IpProtocol=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'
+aws rds create-db-subnet-group --db-subnet-group-name task-api-db-subnets \
+  --db-subnet-group-description "task-api RDS (1a + 1c)" --subnet-ids "$SA" "$SC"
+aws rds create-db-instance --db-instance-identifier task-api-db \
+  --engine postgres --engine-version 17.12 --db-instance-class db.t4g.micro \
+  --allocated-storage 20 --storage-type gp3 --storage-encrypted \
+  --master-username taskapp --manage-master-user-password --db-name taskdb \
+  --db-subnet-group-name task-api-db-subnets --vpc-security-group-ids "$SG" \
+  --availability-zone ap-northeast-1a --no-multi-az --no-publicly-accessible \
+  --backup-retention-period 7 --deletion-protection --copy-tags-to-snapshot \
+  --tags Key=Project,Value=task-api
+aws rds wait db-instance-available --db-instance-identifier task-api-db
+```
+使えるようになるまで、10〜15 分かかります。`--engine-version` は、次のコマンドで使える版を確かめてから選びます。
+
+```bash
+aws rds describe-db-engine-versions --engine postgres --query 'DBEngineVersions[].EngineVersion' --output text | tr '\t' '\n' | grep '^17\.'
+```
+
+| 設定 | 理由 |
+|---|---|
+| `--manage-master-user-password` | 管理者のパスワードを、AWS Secrets Manager が作って保管する（7 日ごとに自動で変わる）。アプリには使わせない（11-8） |
+| `--no-publicly-accessible` ・ SG | インターネットからは見えず、ワーカーのサブネットからの 5432 番だけを受け付ける |
+| `--deletion-protection` | うっかり消せないようにする |
+| `--availability-zone ap-northeast-1a` | ワーカーと同じ AZ に置き、AZ をまたぐ通信料をかけない |
+
+### 11-7. ROSA のマニフェストと、`release.yml` の ⑤-5 ・ ⑥ ・ ⑦ を書く
+```bash
+git switch main
+git pull
+git switch -c e4-deploy
+mkdir -p deploy/openshift/admin deploy/openshift/app
+```
+
+**① アプリ（`deploy/openshift/app/`）**：タグのたびに `release.yml` が `IMAGE_PLACEHOLDER` を ECR のイメージ名に置き換えて、`oc apply` します。
+
+```bash
+code deploy/openshift/app/deployment.yaml
+```
+```yaml
+# アプリ本体（⑦ のデプロイのたびに、release.yml が IMAGE_PLACEHOLDER を
+# ECR のイメージ（例：<レジストリ>/task-api:v1.0.2）に置き換えて oc apply する）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: task-api
+  labels:
+    app: task-api
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: task-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0 # 新しい Pod が準備できるまで、古い Pod を止めない
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: task-api
+    spec:
+      securityContext:
+        runAsNonRoot: true # ユーザー番号は OpenShift が決める（restricted-v2）
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: rds-ca
+          configMap:
+            name: task-api-rds-ca # RDS の証明書（rds-ca.yaml）
+      # アプリを起動する前に、テーブルを作る（db/schema.sql は「すでにあれば何もしない」作り）
+      initContainers:
+        - name: migrate
+          image: IMAGE_PLACEHOLDER
+          command: ["node", "dist/migrate.js"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: task-api-db # RDS の接続情報（Git には置かない。手で作る）
+                  key: DATABASE_URL
+            - name: NODE_EXTRA_CA_CERTS # Node.js に RDS の証明書を信頼させる（sslmode=verify-full のため）
+              value: /etc/rds-ca/rds-ca.pem
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/rds-ca
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+      containers:
+        - name: app
+          image: IMAGE_PLACEHOLDER
+          ports:
+            - name: http
+              containerPort: 3100
+          env:
+            - name: PORT
+              value: "3100"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: task-api-db
+                  key: DATABASE_URL
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/rds-ca/rds-ca.pem
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/rds-ca
+              readOnly: true
+          # 準備ができたか：/health（DB にもつながるか）で確かめる
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          # 生きているか：ポートが開いているかだけ確かめる（DB が止まっても、アプリを再起動させない）
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+```
+```bash
+code deploy/openshift/app/service.yaml
+```
+```yaml
+# Pod への入口（クラスターの中だけで使う）
+apiVersion: v1
+kind: Service
+metadata:
+  name: task-api
+  labels:
+    app: task-api
+spec:
+  selector:
+    app: task-api
+  ports:
+    - name: http
+      port: 3100
+      targetPort: http
+```
+```bash
+code deploy/openshift/app/route.yaml
+```
+```yaml
+# 利用者からの入口（HTTPS）。名前（ホスト名）は ROSA が自動で付ける
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: task-api
+  labels:
+    app: task-api
+spec:
+  to:
+    kind: Service
+    name: task-api
+  port:
+    targetPort: http
+  tls:
+    termination: edge # HTTPS はルーターで受けて、Pod へはクラスターの中で渡す
+    insecureEdgeTerminationPolicy: Redirect # http で来たら https に移す
+```
+
+RDS の証明書は、AWS が公開しているものを ConfigMap にします（中身が長いので、コマンドで作ります）。
+
+```bash
+curl -fsSLo /tmp/rds-ca.pem https://truststore.pki.rds.amazonaws.com/ap-northeast-1/ap-northeast-1-bundle.pem
+{ echo "# RDS（東京リージョン）の証明書。アプリが「相手が本物の RDS か」を確かめるために使う"
+  echo "# 公開されている情報（https://truststore.pki.rds.amazonaws.com/ap-northeast-1/ap-northeast-1-bundle.pem）"
+  oc create configmap task-api-rds-ca --from-file=rds-ca.pem=/tmp/rds-ca.pem --dry-run=client -o yaml | grep -v creationTimestamp
+} > deploy/openshift/app/rds-ca.yaml
+```
+
+| 書き方 | 理由 |
+|---|---|
+| `initContainers`（migrate） | Pod の起動の前に、テーブルを作る（すでにあれば何もしない） |
+| `runAsNonRoot` ・ `drop: ["ALL"]` | OpenShift の標準の決まり（restricted-v2）に合わせる。ユーザー番号は OpenShift が決める |
+| `readinessProbe` は `/health`、`livenessProbe` はポートだけ | DB が止まったときに、アプリを再起動させ続けないため |
+| `NODE_EXTRA_CA_CERTS` | Node.js に RDS の証明書を信頼させる（接続文字列の `sslmode=verify-full` のため） |
+| `maxUnavailable: 0` | 新しい Pod の準備ができるまで、古い Pod を止めない |
+
+**② ⑦ 用のアカウントと権限（`deploy/openshift/admin/`）**：クラスターを作るたびに、cluster-admin で1回だけ使います。
+
+```bash
+code deploy/openshift/admin/deployer.yaml
+```
+```yaml
+# ⑦ のデプロイで GitHub Actions が使うアカウント（ServiceAccount）と、その権限
+# クラスターを作るたびに、cluster-admin で1回だけ oc apply する（手順は deploy/openshift/README.md）
+# できるのは、プロジェクト task-api の中の Deployment ・ Service ・ Route ・ ConfigMap を作る・変えることと、様子を見ることだけ
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: task-api-deployer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: task-api-deployer
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps"] # configmaps は RDS の証明書（rds-ca.yaml）のため
+    verbs: ["get", "list", "create", "patch", "update"]
+  - apiGroups: ["route.openshift.io"]
+    resources: ["routes", "routes/custom-host"]
+    verbs: ["get", "list", "create", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: task-api-deployer
+subjects:
+  - kind: ServiceAccount
+    name: task-api-deployer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: task-api-deployer
+---
+# GitHub の Environment「production」の Secret（OC_TOKEN）に入れるトークン
+apiVersion: v1
+kind: Secret
+metadata:
+  name: task-api-deployer-token
+  annotations:
+    kubernetes.io/service-account.name: task-api-deployer
+type: kubernetes.io/service-account-token
+```
+
+アプリ用の DB ユーザーを作るスクリプトです（11-8 で使います）。
+
+```bash
+code deploy/openshift/admin/setup-db-user.sh
+```
+```bash
+#!/bin/bash
+# RDS にアプリ用のユーザー taskapp_app を作り（あれば、パスワードを入れ直し）、
+# OpenShift の Secret task-api-db（DATABASE_URL）を作る。クラスターを作るたびに1回動かす。
+#
+# 使い方（task-api のフォルダで、aws login と cluster-admin での oc login を済ませてから）：
+#   AWS_PROFILE=<プロファイル> bash deploy/openshift/admin/setup-db-user.sh
+#
+# ・RDS の管理者パスワードは、Secrets Manager が 7 日ごとに自動で変える。アプリには使わせない
+# ・アプリ用のパスワードは、ここで新しく作り、Secret task-api-db にだけ入れる（画面にもファイルにも出さない）
+# ・RDS は VPC の中にしかないので、クラスターの中に使い捨ての Pod を作って psql を動かし、終わったら消す
+set -euo pipefail
+export AWS_REGION="${AWS_REGION:-ap-northeast-1}"
+NS=task-api
+DB_ID="${DB_ID:-task-api-db}"
+DIR="$(cd "$(dirname "$0")/.." && pwd)" # deploy/openshift
+
+EP=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].Endpoint.Address' --output text)
+ARN=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text)
+MASTER_USER=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].MasterUsername' --output text)
+DB_NAME=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].DBName' --output text)
+MASTER_PW=$(aws secretsmanager get-secret-value --secret-id "$ARN" --query SecretString --output text \
+  | python3 -c 'import sys,json;print(json.load(sys.stdin)["password"],end="")')
+APP_PW=$(python3 -c 'import secrets;print(secrets.token_urlsafe(32),end="")')
+
+# RDS の証明書（psql でも、相手が本物の RDS かを確かめる）
+oc apply -n "$NS" -f "$DIR/app/rds-ca.yaml" >/dev/null
+
+# 作業用の一時 Secret（終わったら消す）
+oc delete secret task-api-db-admin -n "$NS" --ignore-not-found >/dev/null
+oc create secret generic task-api-db-admin -n "$NS" \
+  --from-literal=PGHOST="$EP" --from-literal=PGUSER="$MASTER_USER" --from-literal=PGDATABASE="$DB_NAME" \
+  --from-literal=PGPASSWORD="$MASTER_PW" --from-literal=APP_PASSWORD="$APP_PW" >/dev/null
+unset MASTER_PW
+
+oc delete pod task-api-db-setup -n "$NS" --ignore-not-found >/dev/null
+# 注意：Kubernetes は args の中の「$$」を「$」に置き換えるので、SQL に $$ を書かない
+cat <<'EOF' | oc apply -n "$NS" -f - >/dev/null
+apiVersion: v1
+kind: Pod
+metadata:
+  name: task-api-db-setup
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile: { type: RuntimeDefault }
+  volumes:
+    - name: rds-ca
+      configMap: { name: task-api-rds-ca }
+  containers:
+    - name: psql
+      image: public.ecr.aws/docker/library/postgres:17-alpine
+      envFrom:
+        - secretRef: { name: task-api-db-admin }
+      env:
+        - { name: PGSSLMODE, value: verify-full }
+        - { name: PGSSLROOTCERT, value: /etc/rds-ca/rds-ca.pem }
+        - { name: HOME, value: /tmp }
+      volumeMounts:
+        - { name: rds-ca, mountPath: /etc/rds-ca, readOnly: true }
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: ["ALL"] }
+      command: ["sh", "-c"]
+      args:
+        - |
+          set -e
+          psql -v ON_ERROR_STOP=1 -At -c "select '接続 OK: ' || version()" \
+               -c "select 'SSL: ' || ssl || ' / ' || version from pg_stat_ssl where pid = pg_backend_pid()"
+          psql -v ON_ERROR_STOP=1 -v pw="$APP_PASSWORD" -v db="$PGDATABASE" <<'SQL'
+          SELECT 'CREATE ROLE taskapp_app LOGIN'
+           WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'taskapp_app') \gexec
+          ALTER ROLE taskapp_app PASSWORD :'pw';
+          GRANT CONNECT ON DATABASE :"db" TO taskapp_app;
+          GRANT USAGE, CREATE ON SCHEMA public TO taskapp_app;
+          SQL
+          echo "taskapp_app を作りました（または、パスワードを入れ直しました）"
+EOF
+
+oc wait pod/task-api-db-setup -n "$NS" --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s >/dev/null || true
+oc logs pod/task-api-db-setup -n "$NS"
+PHASE=$(oc get pod task-api-db-setup -n "$NS" -o jsonpath='{.status.phase}')
+oc delete pod task-api-db-setup -n "$NS" >/dev/null
+oc delete secret task-api-db-admin -n "$NS" >/dev/null
+echo "作業用の Pod と Secret を消しました（結果：${PHASE}）"
+[ "$PHASE" = "Succeeded" ] || exit 1
+
+# アプリ用の Secret（taskapp_app で、証明書を確かめてつなぐ）
+oc delete secret task-api-db -n "$NS" --ignore-not-found >/dev/null
+printf 'postgres://taskapp_app:%s@%s:5432/%s?sslmode=verify-full' "$APP_PW" "$EP" "$DB_NAME" \
+  | oc create secret generic task-api-db -n "$NS" --from-file=DATABASE_URL=/dev/stdin >/dev/null
+unset APP_PW
+echo "Secret task-api-db を作りました"
+
+# 動いている Pod があれば、新しいパスワードで起動し直す
+if oc get deployment task-api -n "$NS" >/dev/null 2>&1; then
+  oc rollout restart deployment/task-api -n "$NS" >/dev/null
+  oc rollout status deployment/task-api -n "$NS" --timeout=5m
+fi
+```
+
+**③ `release.yml` に ⑤-5 ・ ⑥ ・ ⑦ を足す**（全体を置き換えます）
+
+```bash
+code .github/workflows/release.yml
+```
+```yaml
+# ⑤ タグ（v1.0.0 など）を付けたときに動く
+# タグの確認 → テスト・コードスキャン（同時に動く）→ イメージを作る → イメージスキャン → ⑤-5 ECR に登録
+# → ⑥ 人が承認（Environment「production」）→ ⑦ ROSA にデプロイ
+# タグが main のコミットに付いていなければ、何もしないで止める
+# コードスキャン（CodeQL）の結果は Security タブに出る（イメージを作るかどうかには使わない）
+# テストが失敗したら、イメージは作らない（登録もしない）
+# イメージスキャンで弱点が見つかっても止めない。結果は必ず人が確認してから、⑥ で承認する
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check-tag:
+    name: タグの確認
+    runs-on: ubuntu-24.04
+    steps:
+      - name: コードを取ってくる（main の履歴も）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # 履歴を全部取ってくる（main のコミットの一覧を作るため）
+
+      - name: タグが main のコミットに付いているか確かめる
+        run: |
+          # main の「本線」のコミット（マージのコミットなど）の一覧を作り、その中にタグのコミットがあるか探す
+          git rev-list --first-parent origin/main > main-commits.txt
+          if grep -qx "$GITHUB_SHA" main-commits.txt; then
+            echo "✅ $GITHUB_REF_NAME は main のコミット（${GITHUB_SHA:0:7}）に付いています"
+          else
+            echo "::error title=タグの確認::$GITHUB_REF_NAME が main のコミットに付いていません。main にマージした後のコミットにタグを付けてください"
+            exit 1
+          fi
+
+  tests:
+    name: テスト
+    needs: check-tag # タグが main のコミットに付いているときだけ動く
+    uses: ./.github/workflows/ci.yml # 単体テストと機能テスト（ci.yml と同じもの）
+
+  codeql:
+    name: コードスキャン
+    needs: check-tag # タグが main のコミットに付いているときだけ動く
+    permissions:
+      contents: read
+      security-events: write # 検査結果を Security タブに登録するため
+    uses: ./.github/workflows/codeql.yml # CodeQL（codeql.yml と同じもの）
+
+  image:
+    name: イメージ作成とスキャン
+    needs: tests # テストがすべて成功したときだけ動く
+    runs-on: ubuntu-24.04
+    environment: registry # ⑤-5 で AWS に入れるのは、この Environment（v* のタグだけ）からだけ
+    permissions:
+      contents: read
+      security-events: write # スキャン結果を Security タブに登録するため
+      id-token: write # ⑤-5 で GitHub の OIDC の身分証明を受け取るため
+    env:
+      IMAGE: task-api-app:${{ github.ref_name }} # 例: task-api-app:v1.0.0
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: コンテナのイメージを作る
+        run: docker build -t "$IMAGE" .
+
+      - name: イメージスキャン（Trivy）
+        id: scan
+        continue-on-error: true # 弱点が見つかっても、次のステップへ進む
+        run: |
+          status=0
+          {
+            echo "## イメージスキャン（Trivy）の結果：$IMAGE"
+            echo '```'
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+              public.ecr.aws/aquasecurity/trivy:0.77.0 \
+              image --quiet --scanners vuln --table-mode detailed \
+              --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed \
+              "$IMAGE" || status=$? # 弱点があると 1 になる（ここでは止めずに覚えておく）
+            echo '```'
+          } > scan-result.md
+          cat scan-result.md >> "$GITHUB_STEP_SUMMARY" # 実行結果のページに表を出す
+          cat scan-result.md
+          exit $status
+
+      - name: 弱点が見つかったことを知らせる
+        if: steps.scan.outcome == 'failure'
+        run: echo "::warning title=イメージスキャン::深刻度の高い弱点が見つかりました。実行結果のページ（Summary）と Security タブを必ず確認してください"
+
+      - name: スキャン結果を SARIF 形式で作る
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+            -v "$PWD:/work" \
+            public.ecr.aws/aquasecurity/trivy:0.77.0 \
+            image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --format sarif --output /work/trivy.sarif \
+            "$IMAGE"
+
+      - name: スキャン結果を Security タブに登録する
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-image
+
+      # ---------- ⑤-5 ECR に登録 ----------
+      - name: AWS に入る（OIDC。鍵は置かない）
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }} # task-api-github-ecr-push（ECR の task-api への push だけ）
+          aws-region: ap-northeast-1
+          mask-aws-account-id: true # アカウント番号をログに出さない（公開リポジトリのため）
+
+      - name: ⑤-5 ECR に登録する
+        env:
+          ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }} # <アカウント番号>.dkr.ecr.ap-northeast-1.amazonaws.com
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+          docker tag "$IMAGE" "$ECR_REGISTRY/task-api:$GITHUB_REF_NAME"
+          docker push "$ECR_REGISTRY/task-api:$GITHUB_REF_NAME"
+          echo "✅ ECR に task-api:$GITHUB_REF_NAME を登録しました" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------- ⑥ 承認 → ⑦ ROSA にデプロイ ----------
+  deploy:
+    name: ROSA にデプロイ
+    needs: image # ECR に登録できたときだけ動く
+    runs-on: ubuntu-24.04
+    # ⑥ Environment「production」の承認者が Approve するまで、このジョブは始まらない
+    environment: production
+    permissions:
+      contents: read
+    env:
+      IMAGE: ${{ secrets.ECR_REGISTRY }}/task-api:${{ github.ref_name }}
+      OC_SERVER: ${{ secrets.OC_SERVER }} # ROSA の API の URL（クラスターを作るたびに入れ直す）
+      OC_TOKEN: ${{ secrets.OC_TOKEN }} # 入れ替え用の ServiceAccount のトークン（同上）
+      OC_VERSION: "4.22.22"
+      OC_SHA256: dafaca983ff4a1de782fc0f281552789955a2020cdbddd8f505d16f0f7d879aa
+    steps:
+      - name: クラスターの接続情報があるか確かめる
+        id: check
+        run: |
+          if [ -z "$OC_SERVER" ] || [ -z "$OC_TOKEN" ]; then
+            echo "::warning title=ROSA にデプロイ::Environment「production」に OC_SERVER と OC_TOKEN がないので、⑦ を飛ばしました（クラスターが動いていないとき）"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: コードを取ってくる
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: oc を入れる
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          curl -fsSLo oc.tar.gz "https://mirror.openshift.com/pub/openshift-v4/clients/ocp/$OC_VERSION/openshift-client-linux-$OC_VERSION.tar.gz"
+          echo "$OC_SHA256  oc.tar.gz" | sha256sum -c - # 中身が変わっていないか確かめる
+          tar -xzf oc.tar.gz oc
+          sudo mv oc /usr/local/bin/oc
+          oc version --client
+
+      - name: ⑦ 新しいイメージに入れ替える
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          oc login --server="$OC_SERVER" --token="$OC_TOKEN" > /dev/null
+          for f in deploy/openshift/app/*.yaml; do
+            sed "s|IMAGE_PLACEHOLDER|$IMAGE|g" "$f" | oc apply -n task-api -f -
+          done
+          oc rollout status deployment/task-api -n task-api --timeout=5m
+
+      - name: /health を確かめる
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          host=$(oc get route task-api -n task-api -o jsonpath='{.spec.host}')
+          echo "::add-mask::$host" # Route の名前（クラスターの名前を含む）を、公開のログに出さない
+          curl -fsS --retry 6 --retry-delay 5 --retry-all-errors "https://$host/health" | tee health.json
+          grep -q '"status":"ok"' health.json
+          echo "✅ Route の /health が ok を返しました（$(cat health.json)）" >> "$GITHUB_STEP_SUMMARY"
+```
+
+| 書き方 | 理由 |
+|---|---|
+| `environment: registry` ・ `id-token: write` | ⑤-5 で GitHub の OIDC の身分証明を受け取り、11-3 のロールに入る |
+| `mask-aws-account-id: true` | アカウント番号を公開のログに出さない |
+| `environment: production` | ⑥ 承認者が Approve するまで、デプロイのジョブを始めない |
+| OC_SERVER ・ OC_TOKEN がなければ飛ばす | クラスターが止まっているときも、⑤-5 までは確かめられる |
+| oc を版と sha256 で固定 | 中身が差し替えられていないかを確かめてから使う |
+| `::add-mask::$host` | Route の名前（クラスターの名前を含む）を、公開のログに出さない |
+
+push して PR を作り、✅ を確かめてからマージします。
+
+```bash
+git add deploy .github/workflows/release.yml
+git commit -m "ROSA へのデプロイ（⑤-5 ・ ⑥ ・ ⑦）を追加"
+git push -u origin e4-deploy
+gh pr create --base main --title "ROSA へのデプロイ" --body "ECR 登録、承認、oc でのデプロイを追加"
+gh pr merge --merge --delete-branch
+git switch main
+git pull
+```
+
+### 11-8. クラスターを作るたびにやること
+チームがクラスターを作り直すと、API の URL ・ cluster-admin のパスワード ・ クラスターの中のもの（プロジェクト、Secret）が変わります。ECR ・ RDS ・ IAM ・ ピアリングはクラスターの外にあるので、そのまま使えます。
+
+```bash
+oc login <新しい API の URL> -u cluster-admin
+oc new-project task-api
+oc apply -n task-api -f deploy/openshift/admin/
+AWS_PROFILE=<AWS のプロファイル> bash deploy/openshift/admin/setup-db-user.sh
+oc whoami --show-server | tr -d '\n' | gh secret set OC_SERVER --env production -R <GitHub のユーザー名>/task-api
+oc extract secret/task-api-deployer-token -n task-api --keys=token --to=- | tr -d '\n' \
+  | gh secret set OC_TOKEN --env production -R <GitHub のユーザー名>/task-api
+```
+
+| コマンド | すること |
+|---|---|
+| `oc apply … admin/` | ⑦ 用の ServiceAccount と、プロジェクト task-api の中だけの権限、そのトークンを作る |
+| `setup-db-user.sh` | 使い捨ての Pod から RDS にアプリ用のユーザー `taskapp_app` を作り（パスワードを入れ直し）、Secret `task-api-db` を作る。最後に、作業用の Pod と Secret を消す |
+| `gh secret set OC_SERVER / OC_TOKEN` | ⑦ の接続先とトークンを、Environment `production` に入れる（画面に出さない） |
+
+`setup-db-user.sh` の表示が、次のようになれば OK です。
+
+```
+接続 OK: PostgreSQL 17.12 on …
+SSL: true / TLSv1.3
+…
+作業用の Pod と Secret を消しました（結果：Succeeded）
+Secret task-api-db を作りました
+```
+
+> 💡 ROSA の VPC そのものが作り直されたときは、ピアリングと道順（11-5 ②の `create-vpc-peering-connection` 以降）も作り直します。ワーカーのサブネットの CIDR が変わったときは、RDS の SG の許可も直します。
+
+### 11-9. タグを付けて、デプロイまで通す
+```bash
+git switch main
+git pull
+git tag -a v1.0.3 -m "v1.0.3"
+git push origin v1.0.3
+```
+
+1. 「Actions」→「Release」→ `v1.0.3` を開くと、⑤ が進み、「ROSA にデプロイ」が **Waiting** で止まります
+2. Summary の Trivy の結果と、「Security」→「Code scanning」を確かめます
+3. 「**Review deployments**」→ `production` に ✅ →「**Approve and deploy**」を押します（⑥）
+4. 「ROSA にデプロイ」が、入れ替え → `/health` の確認まで ✅ になれば OK です（⑦）
+
+手元からも確かめます。
+
+```bash
+H=$(oc get route task-api -n task-api -o jsonpath='{.spec.host}')
+curl https://$H/health
+curl -X POST https://$H/tasks -H 'Content-Type: application/json' -d '{"title":"ROSA からの初めてのタスク"}'
+curl https://$H/tasks
+```
+
+| 確かめること | 期待する結果 |
+|---|---|
+| `/health` | `{"status":"ok","db":"ok"}` |
+| タスクの登録 ・ 一覧 | 登録したタスクが返る（データは RDS に保存される） |
+| `http://` でのアクセス | `https://` に移される（302） |
+| 公開のログ | アカウント番号と Route の名前は `***` で隠れている |
+
+### 11-10. 片付けるとき
+| 止め方 | 費用 | 注意 |
+|---|---|---|
+| RDS を一時停止（`aws rds stop-db-instance --db-instance-identifier task-api-db`） | 保存しているデータの分だけ（約 3 ドル / 月） | 7 日たつと自動で動き出す |
+| すべて消す | 0 | RDS は削除保護を外してから消す。最後のスナップショットを残すかを決める。ピアリング → ROSA 側の道順 → RDS → サブネットグループ → SG → サブネット → VPC の順。ECR ・ IAM ロール ・ OIDC プロバイダー（ほかに使っている人がいなければ）も消す |
+
+---
+
+## 12. 日常の作業
 
 ### アプリ（task-api）
 | やりたいこと | コマンド（`~/Desktop/task-api` で実行） |
@@ -2507,11 +3396,13 @@ git pull
 | ② | push する（GitHub Actions が動く） | `git push -u origin <ブランチ名>` → `gh run watch` |
 | ③ | PR を作る | `gh pr create --base main` → PR の画面で ✅ を確かめる。セキュリティテスト（ZAP）に ⚠ があれば、Summary とレポートを確かめる |
 | ④ | マージする | `gh pr merge --merge --delete-branch` → `git switch main` → `git pull` |
-| ⑤ | リリースするときだけ、タグを付ける | `git tag -a v1.0.1 -m "v1.0.1"` → `git push origin v1.0.1` → Summary と Security タブを確かめる |
+| ⑤ | リリースするときだけ、タグを付ける | `git tag -a v1.0.4 -m "v1.0.4"` → `git push origin v1.0.4` → Summary と Security タブを確かめる |
+| ⑥ | スキャン結果を確かめて、承認する | 「Actions」→「Release」→「Review deployments」→ `production` →「Approve and deploy」 |
+| ⑦ | デプロイを確かめる | 「ROSA にデプロイ」が ✅。クラスターを作り直した後は、先に 11-8 をやる |
 
 ---
 
-## 12. 動作確認チェックリスト
+## 13. 動作確認チェックリスト
 - [ ] `docker compose ps` で、`app` と `db` が `Up ... (healthy)`
 - [ ] `/health` が `{"status":"ok","db":"ok"}` を返す
 - [ ] タスクの登録・一覧・1件取得・更新・削除ができる
@@ -2532,13 +3423,19 @@ git pull
 - [ ] （B4）タグの Release で「コードスキャン」も動き、Security タブに `refs/tags/…` の CodeQL の結果が出る
 - [ ] （B4）main 向けの PR で「セキュリティテスト（ZAP）」が動き、`WARN-NEW: 0`（⚠ なし）。push のときは `skipping`
 - [ ] （B4）`/tasks/2147483648` と、NUL 文字入りの title で、500 ではなく 400 が返る
+- [ ] （C）タグを付けると、⑤-5 で ECR に `task-api:<タグ>` が登録される
+- [ ] （C）「ROSA にデプロイ」は、⑥ で承認するまで Waiting で止まる
+- [ ] （C）承認すると、⑦ の入れ替えと `/health` の確認まで ✅ になる
+- [ ] （C）Route の `https://…/health` が `{"status":"ok","db":"ok"}` を返し、タスクを登録 ・ 一覧できる
+- [ ] （C）RDS はインターネットから見えず（`PubliclyAccessible: False`）、削除保護が付いている
+- [ ] （C）公開のログに、アカウント番号と Route の名前が出ていない（`***`）
 
 ---
 
-## 13. トラブルシューティング
-13-1〜13-9 は、構築中に実際に起きた問題とその対処です。13-10〜13-12 は起きやすい問題、13-13 以降は GitHub Actions（B3・B4）に関する問題です。
+## 14. トラブルシューティング
+14-1〜14-9 は、構築中に実際に起きた問題とその対処です。14-10〜14-12 は起きやすい問題、14-13 以降は GitHub Actions（B3・B4）、14-24 以降はクラウド（C）に関する問題です。
 
-### 13-1. `Cannot POST /tasks` の HTML が返る（新しいコードが動かない）
+### 14-1. `Cannot POST /tasks` の HTML が返る（新しいコードが動かない）
 - 症状：`curl` などで `/tasks` を呼ぶと、JSON ではなく `<pre>Cannot POST /tasks</pre>` という HTML が返る。`npm run dev` のターミナルに `EADDRINUSE` と出ている
 - 原因：前に起動した古いサーバー（A1 の `npm start` など）が、3100 番を使ったまま残っている。新しいコードは起動に失敗していて、通知は古いサーバーに届いている
 - 対処：古いサーバーを `Ctrl + C` で止める。どこで動いているか分からないときは、次のように探して止める
@@ -2548,94 +3445,122 @@ git pull
   ```
   A5 の後は、`app` のコンテナが 3100 番を使っていることもある（`docker compose stop app` で止める）
 
-### 13-2. `unauthorized: incorrect username or password`（イメージが取ってこられない）
+### 14-2. `unauthorized: incorrect username or password`（イメージが取ってこられない）
 - 原因：Docker に、古い Docker Hub のログイン情報が残っている
 - 対処：この手順書は Amazon ECR Public（`public.ecr.aws/...`）のイメージを使うので、ふつうは起きない。`image:` を `postgres:17-alpine` のように Docker Hub の書き方に変えた場合は、`docker logout` を実行する
 
-### 13-3. `unauthorized: email must be verified before using account`
+### 14-3. `unauthorized: email must be verified before using account`
 - 原因：Docker Hub のアカウントの、メールアドレスの確認が終わっていない。確認した後も、PC の Docker が確認前のログイン情報を持っていると、同じエラーになる
 - 対処：確認メールのリンクを押してから、`docker logout` → `docker login` でログインし直す。または ECR Public のイメージを使う（この手順書のまま）
 
-### 13-4. `npm test` で `28P01`（`auth_failed`）になる
+### 14-4. `npm test` で `28P01`（`auth_failed`）になる
 - 症状：`Serialized Error: { ... code: '28P01', ... routine: 'auth_failed' }`、`Tests  no tests`
 - 原因：`.env` の `TEST_DATABASE_URL` のパスワードが違う。よくあるのは、`<自分で決めたパスワード>` のまま、または消しただけで**空っぽ**（`taskapp:@localhost`）
 - 対処：`TEST_DATABASE_URL` の行を消し、`DATABASE_URL` の行をコピーして、先頭を `TEST_DATABASE_URL=` に、最後の `/taskdb` を `/taskdb_test` に変える
 
-### 13-5. 送ったリクエストが、思ったのと違う結果になる
+### 14-5. 送ったリクエストが、思ったのと違う結果になる
 - 原因：VS Code でファイルを**保存していない**（タブに `●` が付いている）。または、別のフォルダの同じ名前のファイル（ci-cd-tool の `tsconfig.json` など）を開いて書き換えている
 - 対処：タブの `●` が消えるまで保存する。タブにマウスを乗せて、どのフォルダのファイルか確かめる
 
-### 13-6. `.env.example` に本物のパスワードを書いてしまった
+### 14-6. `.env.example` に本物のパスワードを書いてしまった
 - 原因：`.env` を直すときに、`.env.example` にも同じように本物のパスワードを入れてしまった
 - 対処（**push する前に気づいた場合**）：`.env.example` を `<自分で決めたパスワード>` に戻して保存し、`git add .env.example` でもう一度選び直す（`git add` は、実行したときの中身を記録するため）
 - 対処（**push した後に気づいた場合**）：もう公開されたものとして扱う。ファイルを直して push するだけでは、**履歴に残る**。そのパスワードは二度と使わず、`.env` と DB のパスワードを変える（DB のデータを消してよければ、`docker compose down -v` で作り直すのが簡単）
 
-### 13-7. `git init` で hint や Reinitialized と表示される
+### 14-7. `git init` で hint や Reinitialized と表示される
 - `hint: ...`：最初のブランチ名についての案内。エラーではない。`git branch -m main` で `main` にする
 - `Reinitialized existing Git repository`：`git init` を2回実行した。コミット前なら問題ない
 
-### 13-8. `push declined due to email privacy restrictions`（`GH007`）
+### 14-8. `push declined due to email privacy restrictions`（`GH007`）
 - 原因：GitHub でメールアドレスを非公開にしているのに、コミットに本物のアドレスが入っている
 - 対処：7-2 のとおり noreply アドレスを設定し、`git commit --amend --reset-author --no-edit` で直前のコミットのアドレスを直してから、もう一度 push する
 
-### 13-9. CodeQL で `Missing rate limiting` が出る
+### 14-9. CodeQL で `Missing rate limiting` が出る
 - 原因：DB を使う入口に、アクセス回数の制限がない
 - 対処：8-5 のとおり、`express-rate-limit` を入れる。push して再検査が終わると、指摘は自動で Closed になる
 
-### 13-10. `docker compose up` で `port is already allocated`（5432 番）
+### 14-10. `docker compose up` で `port is already allocated`（5432 番）
 - 原因：PC に、別の PostgreSQL（Homebrew などで入れたものや、ほかのプロジェクトのコンテナ）が動いていて、5432 番を使っている
 - 対処：そちらを止める。止められない場合は、`compose.yaml` の `"127.0.0.1:5432:5432"` を `"127.0.0.1:5433:5432"` に変え、`.env` の `DATABASE_URL` と `TEST_DATABASE_URL` の `localhost:5432` を `localhost:5433` に変える
 
-### 13-11. `app` が `unhealthy` になる・すぐ止まる
+### 14-11. `app` が `unhealthy` になる・すぐ止まる
 - 対処：`docker compose logs app` でログを見る
   - `❌ DATABASE_URL が設定されていません` / `password authentication failed`：`.env` の `POSTGRES_*` の値を確かめる
   - `ECONNREFUSED 127.0.0.1:5432`：コンテナの中から `localhost` につなごうとしている。`compose.yaml` の `app` の `DATABASE_URL` が `@db:5432` になっているか確かめる
   - DB のパスワードを後から変えた場合：PostgreSQL は、**最初に起動したときの**パスワードを覚えている。データを消してよければ `docker compose down -v` で作り直す
 
-### 13-12. `docker compose exec db psql ...` で `service "db" is not running`
+### 14-12. `docker compose exec db psql ...` で `service "db" is not running`
 - 原因：DB のコンテナが止まっている、または task-api 以外のフォルダで実行している
 - 対処：`cd ~/Desktop/task-api` → `docker compose up -d db` してから実行する
 
-### 13-13. `git push` が `GH013: Repository rule violations found for refs/heads/main` で断られる
+### 14-13. `git push` が `GH013: Repository rule violations found for refs/heads/main` で断られる
 - 原因：9-4 のルールで、`main` への直接の push を禁止しているため（正しい動き）
 - 対処：ブランチを作って push し、PR を作る。間違えて `main` でコミットしてしまった場合は、`git switch -c <ブランチ名>` でそのままブランチを作って push し、`main` は `git switch main` → `git reset --hard origin/main` で元に戻す
 
-### 13-14. PR のマージボタンが押せない（`This branch is out-of-date with the base branch`）
+### 14-14. PR のマージボタンが押せない（`This branch is out-of-date with the base branch`）
 - 原因：PR を作った後で、別の PR が main にマージされた。9-4 で「main の最新を取り込む」ことを必須にしているため
 - 対処：PR の画面の「**Update branch**」を押す（または `gh pr update-branch`）。main の最新を取り込んだ状態で、③のテストがもう一度動き、✅ になればマージできる
 
-### 13-15. PR のマージボタンが押せない（`Required status checks are expected` / `Waiting for status to be reported`）
+### 14-15. PR のマージボタンが押せない（`Required status checks are expected` / `Waiting for status to be reported`）
 - 原因：ルールセットの必須チェックの名前が、ジョブの名前（`name:`）と一致していない。またはワークフローが動いていない
 - 対処：`ci.yml` の `name: 単体テスト` / `name: 機能テスト` と、ルールセットの「Require status checks to pass」の名前が同じか確かめる。「Actions」タブで CI が動いたかも確かめる
 
-### 13-16. CI の機能テストで `ECONNREFUSED 127.0.0.1:5432` / `TEST_DATABASE_URL が設定されていません`
+### 14-16. CI の機能テストで `ECONNREFUSED 127.0.0.1:5432` / `TEST_DATABASE_URL が設定されていません`
 - 原因：`ci.yml` の `services: db` の `ports`、または `env: TEST_DATABASE_URL` を書き忘れた・間違えた
 - 対処：9-2 の `ci.yml` と見比べる。ユーザー名・パスワード・ポートが、`services` と `TEST_DATABASE_URL` で同じになっているか確かめる
 
-### 13-17. CodeQL のジョブが `CodeQL analyses from advanced configurations cannot be processed when the default setup is enabled` で失敗する
+### 14-17. CodeQL のジョブが `CodeQL analyses from advanced configurations cannot be processed when the default setup is enabled` で失敗する
 - 原因：CodeQL の「初期設定」が有効なまま、`codeql.yml`（高度な設定）を動かした
 - 対処：10-1 ②のとおり、初期設定を止めてから、PR に新しいコミットを push する（または「Re-run jobs」）
 
-### 13-18. タグを付けたのに、Release が「タグの確認」で止まる
+### 14-18. タグを付けたのに、Release が「タグの確認」で止まる
 - 原因：タグが、main の本線ではないコミット（PR のブランチのコミットなど）に付いている
 - 対処：`git switch main` → `git pull` の後でタグを付ける。push 済みのタグは付け直さず、次の番号（`v1.0.1` など）を使う
 
-### 13-19. Release の「イメージスキャン（Trivy）」に ⚠ が付く
+### 14-19. Release の「イメージスキャン（Trivy）」に ⚠ が付く
 - 原因：イメージに、深刻度が高く、直った版がある弱点が見つかった（止めない作りなので、Release そのものは成功する）。`Dockerfile` を変えていなくても、**新しい弱点が見つかると、ある日から出る**ことがある
 - 対処：Summary の表の `Library`（部品）と `Fixed Version`（直った版）を見る。OS の部品なら `apk upgrade` が入っているか、npm の部品なら npm を消しているか確かめる（10-2）。元にしたイメージ（`node:24-alpine`）が新しくなっていれば、`docker compose build --pull app` で取り直す
 
-### 13-20. `npm test` が機能テストで失敗する（`ECONNREFUSED` / `28P01`）
+### 14-20. `npm test` が機能テストで失敗する（`ECONNREFUSED` / `28P01`）
 - 原因：手元の `db` コンテナが動いていない、または `.env` の `TEST_DATABASE_URL` が違う
 - 対処：`docker compose up -d db` を実行してから、もう一度 `npm test`。単体テストだけなら、DB なしで `npm run test:unit` が使える
 
-### 13-21. `gh run watch` で `no runs found` と出る / 何も表示されない
+### 14-21. `gh run watch` で `no runs found` と出る / 何も表示されない
 - 原因：task-api 以外のフォルダで実行した、または動いている実行がない
 - 対処：`cd ~/Desktop/task-api` してから実行する。終わった実行は `gh run list` → `gh run view <番号>` で見る
 
-### 13-22. 「セキュリティテスト（ZAP）」に ⚠ が付く
+### 14-22. 「セキュリティテスト（ZAP）」に ⚠ が付く
 - 原因：ZAP が弱点（FAIL か WARN）を見つけた（止めない作りなので、ジョブそのものは ✅ になる）。アプリを変えていなくても、**ZAP の検査項目が増えると、ある日から出る**ことがある
 - 対処：Summary の表で指摘の名前を見て、レポート（`zap-report`）の HTML で URL と応答を確かめる。500 が返っているなら、`app.log` にアプリのエラーが出ているので、原因を直す（10-6）。誤検知（本当は問題ないもの）なら、チームで確認したうえで記録しておく
 
-### 13-23. 「セキュリティテスト（ZAP）」が「ZAP がうまく動きませんでした」になる / `PASS` がほとんどない
+### 14-23. 「セキュリティテスト（ZAP）」が「ZAP がうまく動きませんでした」になる / `PASS` がほとんどない
 - 原因：アプリが起動していない、`openapi.yaml` の書き方が間違っている、または `RATE_LIMIT_PER_MINUTE` を書き忘れて、ほとんどの応答が 429（アクセスが多すぎる）になった
 - 対処：ログの「アプリを起動する」で `✅ アプリが起動しました` が出ているか確かめる。`openapi.yaml` は 10-5 ② と見比べる。`ci.yml` の `security-test` の `env` に `RATE_LIMIT_PER_MINUTE: "100000"` があるか確かめる
+
+### 14-24. ⑤-5 で `Not authorized to perform sts:AssumeRoleWithWebIdentity` と出る
+- 原因：IAM ロールの信頼条件の `sub` が、GitHub が送る名前と違う。GitHub の新しい形（`repo:<ユーザー名>@<ID>/task-api@<ID>:…`）を使っているリポジトリでは、古い形（`repo:<ユーザー名>/task-api:…`）では入れない
+- 対処：11-3 ①で `sub_claim_prefix` を確かめ、`aws iam update-assume-role-policy` で信頼条件を直す。ジョブの `environment:` の名前（`registry`）とも合っているか確かめる
+
+### 14-25. ⑦ で Pod が `ImagePullBackOff` になる（`not authorized to perform: ecr:BatchGetImage`）
+- 原因：ROSA のワーカーの標準の権限は、`red-hat-managed=true` の印が付いた ECR のリポジトリしか読めない
+- 対処：11-2 の ECR のリポジトリポリシーを入れる。入れた後、`oc delete pod -n task-api -l app=task-api` で Pod を作り直す
+
+### 14-26. `setup-db-user.sh` で `syntax error at or near "$"` と出る
+- 原因：Kubernetes は、Pod の `args` の中の `$$` を `$` に置き換える。SQL の `DO $$ … $$` が壊れる
+- 対処：SQL に `$$` を書かない。`setup-db-user.sh` のように `\gexec` を使う
+
+### 14-27. アプリが DB につながらない（`self-signed certificate in certificate chain` / `no encryption`）
+- 原因：RDS の PostgreSQL は SSL が必須。接続文字列に `sslmode` がない、または RDS の証明書を信頼していない
+- 対処：Secret の `DATABASE_URL` が `?sslmode=verify-full` で終わっているか（`setup-db-user.sh` で作り直す）、`rds-ca.yaml` が入っていて `NODE_EXTRA_CA_CERTS` が設定されているかを確かめる
+
+### 14-28. ⑦ が ⚠「OC_SERVER と OC_TOKEN がないので、⑦ を飛ばしました」で終わる
+- 原因：Environment `production` に、クラスターの接続先とトークンが入っていない（クラスターを作り直した直後など）
+- 対処：11-8 の手順で入れ直し、失敗したジョブを「Re-run jobs」する（もう一度承認が要る）
+
+### 14-29. `oc` で `no such host` / `Unauthorized` と出る
+- 原因：チームがクラスターを作り直して、API の URL や cluster-admin のパスワード、トークンが変わった
+- 対処：作った人から新しい URL とパスワードを受け取り、11-8 をやり直す
+
+### 14-30. VPC を作れない（`VpcLimitExceeded`）
+- 原因：リージョンの VPC の数が上限（ふつう 5）に届いている
+- 対処：アカウントの管理者に、Service Quotas で上限を上げてもらう。使っていない VPC を消すときは、持ち主の了解を取る
