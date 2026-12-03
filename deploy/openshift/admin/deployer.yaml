@@ -1,0 +1,49 @@
+# ⑦ のデプロイで GitHub Actions が使うアカウント（ServiceAccount）と、その権限
+# クラスターを作るたびに、cluster-admin で1回だけ oc apply する（手順は deploy/openshift/README.md）
+# できるのは、プロジェクト task-api の中の Deployment ・ Service ・ Route を作る・変えることと、様子を見ることだけ
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: task-api-deployer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: task-api-deployer
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "create", "patch", "update"]
+  - apiGroups: ["route.openshift.io"]
+    resources: ["routes", "routes/custom-host"]
+    verbs: ["get", "list", "create", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: task-api-deployer
+subjects:
+  - kind: ServiceAccount
+    name: task-api-deployer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: task-api-deployer
+---
+# GitHub の Environment「production」の Secret（OC_TOKEN）に入れるトークン
+apiVersion: v1
+kind: Secret
+metadata:
+  name: task-api-deployer-token
+  annotations:
+    kubernetes.io/service-account.name: task-api-deployer
+type: kubernetes.io/service-account-token

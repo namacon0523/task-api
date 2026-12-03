@@ -1,9 +1,10 @@
 # ⑤ タグ（v1.0.0 など）を付けたときに動く
-# タグの確認 → テスト・コードスキャン（同時に動く）→ イメージを作る → イメージスキャン →（E4 で）ECR に登録
+# タグの確認 → テスト・コードスキャン（同時に動く）→ イメージを作る → イメージスキャン → ⑤-5 ECR に登録
+# → ⑥ 人が承認（Environment「production」）→ ⑦ ROSA にデプロイ
 # タグが main のコミットに付いていなければ、何もしないで止める
 # コードスキャン（CodeQL）の結果は Security タブに出る（イメージを作るかどうかには使わない）
 # テストが失敗したら、イメージは作らない（登録もしない）
-# イメージスキャンで弱点が見つかっても止めない。結果は必ず人が確認する
+# イメージスキャンで弱点が見つかっても止めない。結果は必ず人が確認してから、⑥ で承認する
 name: Release
 
 on:
@@ -51,9 +52,11 @@ jobs:
     name: イメージ作成とスキャン
     needs: tests # テストがすべて成功したときだけ動く
     runs-on: ubuntu-24.04
+    environment: registry # ⑤-5 で AWS に入れるのは、この Environment（v* のタグだけ）からだけ
     permissions:
       contents: read
       security-events: write # スキャン結果を Security タブに登録するため
+      id-token: write # ⑤-5 で GitHub の OIDC の身分証明を受け取るため
     env:
       IMAGE: task-api-app:${{ github.ref_name }} # 例: task-api-app:v1.0.0
     steps:
@@ -105,4 +108,73 @@ jobs:
           sarif_file: trivy.sarif
           category: trivy-image
 
-      # E4 で、ここに「ECR にログイン → イメージを登録」のステップを足す
+      # ---------- ⑤-5 ECR に登録 ----------
+      - name: AWS に入る（OIDC。鍵は置かない）
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }} # task-api-github-ecr-push（ECR の task-api への push だけ）
+          aws-region: ap-northeast-1
+          mask-aws-account-id: true # アカウント番号をログに出さない（公開リポジトリのため）
+
+      - name: ⑤-5 ECR に登録する
+        env:
+          ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }} # <アカウント番号>.dkr.ecr.ap-northeast-1.amazonaws.com
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+          docker tag "$IMAGE" "$ECR_REGISTRY/task-api:$GITHUB_REF_NAME"
+          docker push "$ECR_REGISTRY/task-api:$GITHUB_REF_NAME"
+          echo "✅ ECR に task-api:$GITHUB_REF_NAME を登録しました" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------- ⑥ 承認 → ⑦ ROSA にデプロイ ----------
+  deploy:
+    name: ROSA にデプロイ
+    needs: image # ECR に登録できたときだけ動く
+    runs-on: ubuntu-24.04
+    # ⑥ Environment「production」の承認者が Approve するまで、このジョブは始まらない
+    environment: production
+    permissions:
+      contents: read
+    env:
+      IMAGE: ${{ secrets.ECR_REGISTRY }}/task-api:${{ github.ref_name }}
+      OC_SERVER: ${{ secrets.OC_SERVER }} # ROSA の API の URL（クラスターを作るたびに入れ直す）
+      OC_TOKEN: ${{ secrets.OC_TOKEN }} # 入れ替え用の ServiceAccount のトークン（同上）
+      OC_VERSION: "4.22.22"
+      OC_SHA256: dafaca983ff4a1de782fc0f281552789955a2020cdbddd8f505d16f0f7d879aa
+    steps:
+      - name: クラスターの接続情報があるか確かめる
+        id: check
+        run: |
+          if [ -z "$OC_SERVER" ] || [ -z "$OC_TOKEN" ]; then
+            echo "::warning title=ROSA にデプロイ::Environment「production」に OC_SERVER と OC_TOKEN がないので、⑦ を飛ばしました（クラスターが動いていないとき）"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: コードを取ってくる
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: oc を入れる
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          curl -fsSLo oc.tar.gz "https://mirror.openshift.com/pub/openshift-v4/clients/ocp/$OC_VERSION/openshift-client-linux-$OC_VERSION.tar.gz"
+          echo "$OC_SHA256  oc.tar.gz" | sha256sum -c - # 中身が変わっていないか確かめる
+          tar -xzf oc.tar.gz oc
+          sudo mv oc /usr/local/bin/oc
+          oc version --client
+
+      - name: ⑦ 新しいイメージに入れ替える
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          oc login --server="$OC_SERVER" --token="$OC_TOKEN" > /dev/null
+          for f in deploy/openshift/app/*.yaml; do
+            sed "s|IMAGE_PLACEHOLDER|$IMAGE|g" "$f" | oc apply -n task-api -f -
+          done
+          oc rollout status deployment/task-api -n task-api --timeout=5m
+
+      - name: /health を確かめる
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          host=$(oc get route task-api -n task-api -o jsonpath='{.spec.host}')
+          curl -fsS --retry 6 --retry-delay 5 --retry-all-errors "https://$host/health" | tee health.json
+          grep -q '"status":"ok"' health.json
+          echo "✅ https://$host/health が ok を返しました" >> "$GITHUB_STEP_SUMMARY"

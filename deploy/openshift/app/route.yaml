@@ -1,0 +1,16 @@
+# 利用者からの入口（HTTPS）。名前（ホスト名）は ROSA が自動で付ける
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: task-api
+  labels:
+    app: task-api
+spec:
+  to:
+    kind: Service
+    name: task-api
+  port:
+    targetPort: http
+  tls:
+    termination: edge # HTTPS はルーターで受けて、Pod へはクラスターの中で渡す
+    insecureEdgeTerminationPolicy: Redirect # http で来たら https に移す
