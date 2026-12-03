@@ -41,13 +41,14 @@ TypeScript（Node.js）と PostgreSQL で作った小さなタスク管理 API �
    ↓ git push
 ② GitHub Actions：単体テスト・機能テスト（テスト用 DB つき）＋ CodeQL
    ↓ gh pr create
-③ GitHub Actions：main に仮マージした状態で、単体テスト・機能テスト ＋ CodeQL
+③ GitHub Actions：main に仮マージした状態で、単体テスト・機能テスト ＋ CodeQL ＋ セキュリティテスト（ZAP）
      ├─ 全部 ✅ → マージできる
-     └─ どれか ❌ → マージできない（main を守るルール）
+     ├─ どれか ❌ → マージできない（main を守るルール）
+     └─ ZAP で弱点が見つかっても止めない（⚠ の知らせ。人が必ず確かめる）
    ↓ マージ
 ④ main：テストは動かさない（CodeQL だけ）
    ↓ git tag v1.0.0 → git push origin v1.0.0
-⑤ GitHub Actions（Release）：タグの確認 → テスト → イメージ作成 → イメージスキャン（Trivy）
+⑤ GitHub Actions（Release）：タグの確認 → テスト ＋ CodeQL → イメージ作成 → イメージスキャン（Trivy）
      └─ 結果を Summary と Security タブに出す（弱点があっても止めない。人が必ず確かめる）
    ↓（C 章で足す）ECR に登録 → ROSA にデプロイ
 ```
@@ -95,9 +96,10 @@ task-api/
 │       ├── setup.ts        … テスト用 DB に切り替える
 │       └── tasks.test.ts   … 機能テスト（API を通しで確かめる）
 ├── .github/workflows/
-│   ├── ci.yml        … 単体テスト・機能テスト（② push / ③ PR）
+│   ├── ci.yml        … 単体テスト・機能テスト（② push / ③ PR）、セキュリティテスト（③ PR のみ）
 │   ├── codeql.yml    … コードスキャン（CodeQL）
-│   └── release.yml   … タグ付け（⑤ テスト → イメージ → Trivy）
+│   └── release.yml   … タグ付け（⑤ テスト・CodeQL → イメージ → Trivy）
+├── openapi.yaml      … API の説明書（セキュリティテストの ZAP が読む）
 ├── vitest.config.ts
 ├── Dockerfile        … アプリのイメージの作り方
 ├── .dockerignore
@@ -1704,6 +1706,8 @@ PR を閉じてブランチを消し、自動で `main` に戻ります（`✓ D
 | 10-2 | イメージの弱点を Trivy で調べて、`Dockerfile` を直す |
 | 10-3 | ⑤ タグ付けのワークフロー `release.yml` を作る |
 | 10-4 | タグを付けて確かめる |
+| 10-5 | ③ の PR で、セキュリティテスト（OWASP ZAP）を動かす |
+| 10-6 | ZAP が見つけた弱点を直す |
 
 ### 10-1. CodeQL を「高度な設定」に切り替える
 8章で有効にした CodeQL の「初期設定（Default）」は、**main への push と main 向けの PR でしか動きません**。② の feature ブランチへの push でも動かすために、ワークフローのファイルで動かす「高度な設定（Advanced）」に切り替えます。
@@ -1719,6 +1723,7 @@ code .github/workflows/codeql.yml
 # コードスキャン（CodeQL）
 # ② すべてのブランチへの push、③ main 向けのプルリクエスト、毎週1回の定期検査で動く
 # （main への push でも動かす。main の結果が「比べる元」になり、Security タブの一覧が正しくなるため）
+# ⑤ タグ付けのときも、release.yml から呼ばれて同じ検査が動く
 name: CodeQL
 
 on:
@@ -1728,6 +1733,7 @@ on:
     branches: [main]
   schedule:
     - cron: "0 18 * * 0" # 毎週月曜 3:00（日本時間）
+  workflow_call: # release.yml から呼び出せるようにする
 
 permissions:
   contents: read
@@ -1827,8 +1833,9 @@ code .github/workflows/release.yml
 ```
 ```yaml
 # ⑤ タグ（v1.0.0 など）を付けたときに動く
-# タグの確認 → テスト → イメージを作る → イメージスキャン →（E4 で）ECR に登録
+# タグの確認 → テスト・コードスキャン（同時に動く）→ イメージを作る → イメージスキャン →（E4 で）ECR に登録
 # タグが main のコミットに付いていなければ、何もしないで止める
+# コードスキャン（CodeQL）の結果は Security タブに出る（イメージを作るかどうかには使わない）
 # テストが失敗したら、イメージは作らない（登録もしない）
 # イメージスキャンで弱点が見つかっても止めない。結果は必ず人が確認する
 name: Release
@@ -1865,6 +1872,14 @@ jobs:
     name: テスト
     needs: check-tag # タグが main のコミットに付いているときだけ動く
     uses: ./.github/workflows/ci.yml # 単体テストと機能テスト（ci.yml と同じもの）
+
+  codeql:
+    name: コードスキャン
+    needs: check-tag # タグが main のコミットに付いているときだけ動く
+    permissions:
+      contents: read
+      security-events: write # 検査結果を Security タブに登録するため
+    uses: ./.github/workflows/codeql.yml # CodeQL（codeql.yml と同じもの）
 
   image:
     name: イメージ作成とスキャン
@@ -1931,13 +1946,15 @@ jobs:
 |---|---|
 | タグの確認 | タグが **main の本線のコミット**（マージのコミットなど）に付いているか確かめる。PR のブランチのコミットに付けたタグなら、ここで止める |
 | テスト | `ci.yml` を呼び出して、単体テストと機能テストを動かす。失敗したら、次のジョブは動かない |
+| コードスキャン | `codeql.yml` を呼び出して、タグのコミットを CodeQL で検査する。「テスト」と同時に動く。結果は Security タブに出る（イメージを作るかどうかには使わない） |
 | イメージ作成とスキャン | イメージを作り、Trivy で調べる。弱点が見つかっても**止めない**。結果は、実行結果のページ（Summary）の表と、「**Security**」→「**Code scanning**」に出る（`trivy-image` の印つき）。見つかったときは ⚠ の知らせも出る |
 
 | 書き方 | 理由 |
 |---|---|
 | `status=0` ／ `\|\| status=$?` | GitHub のシェルは、1つのコマンドが失敗した時点でステップを止める。弱点があっても表を Summary に書き出せるように、終了コードをいったん覚えておく |
 | `> main-commits.txt` してから `grep` | `git rev-list ... \| grep -q` とパイプでつなぐと、GitHub のシェルの設定（`pipefail`）で、見つかっても「失敗」扱いになることがある |
-| `security-events: write` | スキャンの結果を Security タブに登録するための権限。このジョブだけに渡す |
+| `security-events: write` | スキャンの結果を Security タブに登録するための権限。このジョブ（と「コードスキャン」）だけに渡す |
+| `workflow_call`（`codeql.yml`） | `release.yml` から、同じ CodeQL の検査を呼び出せるようにする |
 
 > 💡 ここで作ったイメージは、まだどこにも登録しません。クラウド（ECR）への登録と、ROSA へのデプロイ（人の承認つき）は、C 章で足します。
 
@@ -1963,14 +1980,524 @@ git pull
 git tag -a v1.0.0 -m "v1.0.0"
 git push origin v1.0.0
 ```
-`gh run watch` で「Release」を選ぶと、「タグの確認」→「テスト / 単体テスト」「テスト / 機能テスト」→「イメージ作成とスキャン」の順に動くのが見えます。
+`gh run watch` で「Release」を選ぶと、「タグの確認」→「テスト / 単体テスト」「テスト / 機能テスト」「コードスキャン / Analyze (javascript-typescript)」（同時に動く）→「イメージ作成とスキャン」の順に動くのが見えます。「テスト / セキュリティテスト（ZAP）」は、10-5 で足した後も、タグのときは動きません（skipped）。
 
 | 確かめる場所 | 期待する結果 |
 |---|---|
 | 「Actions」→ Release の実行 → Summary | 「イメージスキャン（Trivy）の結果」の表（10-2 で直していれば、表は空） |
 | 「Security」→「Code scanning」 | Tool で `Trivy` を選ぶと、`refs/tags/v1.0.0` の結果が出る（弱点がなければ 0 件） |
+| 「Security」→「Code scanning」 | Tool で `CodeQL` を選ぶと、`refs/tags/v1.0.0` の検査結果が出る（問題がなければ 0 件） |
 
 > ⚠️ PR のブランチにいるままタグを付けると、「タグの確認」で ❌ になって止まります。タグは必ず `git switch main` → `git pull` の後に付けます。一度 push したタグは、付け直さずに次の番号（`v1.0.1` など）を使います。
+
+### 10-5. ③ の PR で、セキュリティテスト（OWASP ZAP）を動かす
+**OWASP ZAP**（無料のセキュリティテストツール）で、**動いているアプリを外から攻撃して**弱点を探します（DAST）。CodeQL が「コードを読んで」探すのに対して、ZAP は「実際にリクエストを送って」応答を調べるので、見つかる弱点の種類が違います。
+
+| 決めごと | 内容 |
+|---|---|
+| いつ動くか | ③ main 向けの PR のときだけ（② の push、⑤ のタグでは動かない） |
+| 何を調べるか | `openapi.yaml`（API の説明書）に書いた URL すべて。SQL インジェクション、サーバーエラー、足りないヘッダーなど |
+| 見つかったら | **止めない**。⚠ の知らせを出し、結果を Summary とレポート（zap-report）に出す。**人が必ず確認する** |
+| マージの判定 | 使わない（ルールセットの必須チェックには入れない） |
+
+**① ブランチを作る**
+```powershell
+git switch main
+git pull
+git switch -c security-test
+```
+
+**② API の説明書 `openapi.yaml` を作る**（ZAP は、これを読んでどこを攻撃するかを決めます）
+```powershell
+code openapi.yaml
+```
+```yaml
+# task-api の API の説明書（OpenAPI 形式）
+# セキュリティテスト（OWASP ZAP）が、どの URL にどんなデータを送ればよいかを、ここから読み取る
+# API を増やしたり変えたりしたら、ここも直す
+openapi: 3.0.3
+info:
+  title: task-api
+  version: "1.2"
+servers:
+  - url: http://localhost:3100 # CI の中で起動したアプリ
+paths:
+  /health:
+    get:
+      summary: サーバーとデータベースが動いているか確かめる
+      responses:
+        "200":
+          description: 動いている
+        "503":
+          description: データベースにつながらない
+  /tasks:
+    get:
+      summary: タスクの一覧
+      responses:
+        "200":
+          description: タスクの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Task"
+    post:
+      summary: タスクを登録する
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  example: 牛乳を買う
+      responses:
+        "201":
+          description: 登録した
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: 入力が正しくない
+  /tasks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          example: 1
+    get:
+      summary: タスクを1件取得する
+      responses:
+        "200":
+          description: タスク
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: id が正しくない
+        "404":
+          description: 見つからない
+    patch:
+      summary: タスクを更新する
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  example: 牛乳を2本買う
+                done:
+                  type: boolean
+                  example: true
+      responses:
+        "200":
+          description: 更新した
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: 入力が正しくない
+        "404":
+          description: 見つからない
+    delete:
+      summary: タスクを削除する
+      responses:
+        "204":
+          description: 削除した
+        "400":
+          description: id が正しくない
+        "404":
+          description: 見つからない
+components:
+  schemas:
+    Task:
+      type: object
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+        done:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+```
+> 💡 API を増やしたり変えたりしたら、`openapi.yaml` も直します。書いていない URL は ZAP に調べてもらえません。
+
+**③ アクセス回数の上限を、CI の中だけ変えられるようにする**
+
+ZAP は短い時間に数百回アクセスするので、5章で入れた「1分間に100回まで」の制限にすぐ引っかかり、ほとんど調べられません。`src/app.ts` の `rateLimit` の部分を、次のように直します。
+```powershell
+code src/app.ts
+```
+直す前：
+```typescript
+// （たくさんアクセスして、サーバーやデータベースを止める攻撃を防ぐ）
+app.use(
+  rateLimit({
+    windowMs: 60 * 1000, // 数える期間：1分
+    limit: 100, // その期間に許す回数
+```
+直した後：
+```typescript
+// （たくさんアクセスして、サーバーやデータベースを止める攻撃を防ぐ）
+// CI のセキュリティテスト（ZAP）は短い時間にたくさんアクセスするので、
+// そのときだけ環境変数 RATE_LIMIT_PER_MINUTE で回数を増やす（ふだんは設定しない）
+app.use(
+  rateLimit({
+    windowMs: 60 * 1000, // 数える期間：1分
+    limit: Number(process.env.RATE_LIMIT_PER_MINUTE) || 100, // その期間に許す回数
+```
+> 💡 `RATE_LIMIT_PER_MINUTE` を設定しなければ、今までどおり 100回です。`.env` や `compose.yaml` には書きません。
+
+**④ `ci.yml` にジョブを足す**
+```powershell
+code .github/workflows/ci.yml
+```
+先頭のコメントの3行目の下に、1行足します。
+```yaml
+# 失敗したら ❌ になり、そのジョブの残りのステップは動かない（push や PR そのものは完了する）
+# ③ のプルリクエストのときだけ、セキュリティテスト（OWASP ZAP）も動く
+```
+ファイルのいちばん下（「機能テスト」のステップの後）に、次のジョブを足します。字下げ（`security-test:` の前の空白2つ）を、`unit-test:` と `functional-test:` にそろえます。
+```yaml
+  # ③ main 向けのプルリクエストのときだけ動く（②の push や、⑤のタグのときは動かない）
+  # アプリを起動して、OWASP ZAP で外から攻撃してみる（DAST）
+  # 弱点が見つかっても止めない（⚠ の知らせを出す）。結果は必ず人が確認する
+  security-test:
+    name: セキュリティテスト（ZAP）
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    # アプリが使う PostgreSQL を、このジョブの間だけ動かす（終わったら消える）
+    services:
+      db:
+        image: public.ecr.aws/docker/library/postgres:17-alpine
+        env:
+          POSTGRES_USER: taskapp
+          # CI の中だけで使い捨てる DB のパスワード（外からはつながらないので、本物の秘密ではない）
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: taskdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U taskapp -d taskdb"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://taskapp:ci-only-password@localhost:5432/taskdb
+      PORT: "3100"
+      RATE_LIMIT_PER_MINUTE: "100000" # ZAP はたくさんアクセスするので、このジョブの中だけ回数を増やす
+      ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af
+    steps:
+      - name: コードを取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Node.js を用意する
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: 部品をインストール
+        run: npm ci
+
+      - name: ビルド
+        run: npm run build
+
+      - name: アプリを起動する
+        run: |
+          node dist/migrate.js # テーブルを作る
+          nohup node dist/index.js > app.log 2>&1 &
+          # /health が答えるまで待つ（最大30秒）
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3100/health; then echo; echo "✅ アプリが起動しました"; exit 0; fi
+            sleep 1
+          done
+          echo "::error title=アプリの起動::30秒たってもアプリが起動しませんでした"
+          cat app.log
+          exit 1
+
+      - name: セキュリティテスト（OWASP ZAP の API スキャン）
+        id: zap
+        continue-on-error: true # 弱点が見つかっても、次のステップへ進む
+        run: |
+          # ZAP のコンテナが結果を書き込めるフォルダを作り、API の説明書（openapi.yaml）を入れる
+          mkdir -p zap && chmod 777 zap
+          cp openapi.yaml zap/
+          status=0
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-api-scan.py -t /zap/wrk/openapi.yaml -f openapi \
+            -r zap-report.html -w zap-report.md || status=$?
+          # 終わりの番号の意味：0 = 問題なし、1 = FAIL あり、2 = WARN あり、3 = ZAP 自体のエラー
+          {
+            echo "## セキュリティテスト（OWASP ZAP）の結果"
+            if [ -f zap/zap-report.md ]; then cat zap/zap-report.md; else echo "レポートが作られませんでした（終わりの番号：$status）"; fi
+          } >> "$GITHUB_STEP_SUMMARY" # 実行結果のページに出す
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          exit $status
+
+      - name: 弱点が見つかったことを知らせる
+        if: steps.zap.outcome == 'failure'
+        run: |
+          if [ "${{ steps.zap.outputs.status }}" = "3" ]; then
+            echo "::warning title=セキュリティテスト::ZAP がうまく動きませんでした。ログを確認してください"
+          else
+            echo "::warning title=セキュリティテスト::弱点（FAIL か WARN）が見つかりました。実行結果のページ（Summary）と、レポート（zap-report）を必ず確認してください"
+          fi
+
+      - name: レポートを保存する
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-report
+          path: |
+            zap/zap-report.html
+            zap/zap-report.md
+            app.log
+          if-no-files-found: warn
+```
+
+| 書き方 | 理由 |
+|---|---|
+| `if: github.event_name == 'pull_request'` | ③ の PR のときだけ動かす。⑤ で `release.yml` から呼ばれたときも、PR ではないので動かない |
+| `ghcr.io/zaproxy/zaproxy:2.17.0@sha256:…` | ZAP のバージョンを、中身の指紋（ダイジェスト）で固定する。同じ番号のまま中身を差し替えられても気づける |
+| `zap-api-scan.py -f openapi` | API 用のスキャン。`openapi.yaml` に書いた URL に、攻撃のリクエストを送る |
+| `--network host` | ZAP のコンテナから、ランナーで動いているアプリ（`localhost:3100`）に届くようにする |
+| `mkdir -p zap && chmod 777 zap` | ZAP のコンテナは別のユーザーで動くので、結果を書き込めるフォルダを用意する |
+| 終わりの番号 0〜3 | 0 = 問題なし、1 = FAIL あり、2 = WARN あり、3 = ZAP 自体のエラー。3 のときは「ZAP がうまく動かなかった」と知らせる |
+| `actions/upload-artifact` | HTML のレポートとアプリのログを、実行結果に保存する（あとでダウンロードできる） |
+
+**⑤ push して PR を作り、結果を見る**
+```powershell
+npm run build
+git add openapi.yaml src/app.ts .github/workflows/ci.yml
+git commit -m "③ の PR でセキュリティテスト（OWASP ZAP）を動かす"
+git push -u origin security-test
+gh pr create --base main --title "セキュリティテスト（OWASP ZAP）を追加" --body "③ の PR で ZAP の API スキャンを動かす"
+```
+PR の画面に「CI / セキュリティテスト（ZAP）」が増えます（push のほうの実行では `skipping` と出ます）。終わったら、次を確かめます。
+
+| 確かめる場所 | 期待する結果 |
+|---|---|
+| 「CI / セキュリティテスト（ZAP）」 | ✅（弱点が見つかっても ✅ のまま。⚠ の知らせが付く） |
+| PR の実行の Summary | 「セキュリティテスト（OWASP ZAP）の結果」の表 |
+| ログの最後 | この時点では `FAIL-NEW: 0 … WARN-NEW: 3 … PASS: 117` のように、⚠ が 3件出る（次の 10-6 で直す） |
+
+レポート（HTML）は、PR の実行の画面の下の「Artifacts」の `zap-report`、またはコマンドでダウンロードできます。
+```powershell
+gh run list --workflow ci.yml --event pull_request --limit 1
+gh run download <実行の番号> -n zap-report -D zap-report
+```
+`zap-report/zap/zap-report.html` をブラウザーで開くと、指摘ごとに URL・送った攻撃・応答が見られます。`zap-report/app.log` は、そのときのアプリのログです。
+
+✅ を確かめてからマージします。
+```powershell
+gh pr merge --merge --delete-branch
+git switch main
+git pull
+```
+
+### 10-6. ZAP が見つけた弱点を直す
+10-5 の時点で、ZAP は次の 3件を見つけます。
+
+| ZAP の指摘 | 原因（`app.log` と レポートでわかる） | 直し方 |
+|---|---|---|
+| A Server Error response code was returned by the server（2件） | ① `/tasks/470288847678943623` のように、**データベースの integer に入らない大きな id** を送ると、PostgreSQL が `out of range for type integer` のエラーを出し、500 になる<br>② title に **見えない文字の NUL（`\u0000`）** が入っていると、PostgreSQL が `invalid byte sequence` のエラーを出し、500 になる | 入力のチェックで、どちらも 400 で断る |
+| X-Content-Type-Options Header Missing | 応答に、ブラウザーの「中身の決めつけ」を防ぐヘッダーがない | `nosniff` を付ける |
+| Cross-Origin-Resource-Policy Header Missing or Invalid | ほかのサイトから読み込まれるのを制限するヘッダーがない | `same-origin` を付ける |
+
+> 💡 500 の2件は、単体テストでも機能テストでも見つかっていなかった、**本当のバグ**です。
+
+**① ブランチを作る**
+```powershell
+git switch main
+git pull
+git switch -c fix-zap-findings
+```
+
+**② `src/validate.ts` を直す**（全体を置き換えます）
+```powershell
+code src/validate.ts
+```
+```typescript
+// ---------- 入力のチェック（データベースを使わないので、単体テストができる） ----------
+
+// データベースの id（PostgreSQL の integer）に入る、一番大きい数
+// これより大きい id をそのままデータベースに渡すと、エラー（500）になる
+export const MAX_ID = 2147483647;
+
+// id が「1〜MAX_ID の整数」なら数字を、そうでなければ null を返す
+export function parseId(value: string): number | null {
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 && id <= MAX_ID ? id : null;
+}
+
+// title が「1〜200文字の文字列」か確かめる
+// 見えない文字の NUL（\u0000）は、データベースに保存できない（エラー 500 になる）ので断る
+export function isValidTitle(title: unknown): title is string {
+  return (
+    typeof title === "string" &&
+    title.trim().length > 0 &&
+    title.trim().length <= 200 &&
+    !title.includes("\u0000")
+  );
+}
+```
+
+**③ `src/app.ts` にヘッダーを付ける**
+
+`app.use(express.json());` の行の下に足します。
+```typescript
+// どの応答にも、ブラウザーを守るためのヘッダーを付ける
+app.use((req, res, next) => {
+  res.set("X-Content-Type-Options", "nosniff"); // 中身の種類を、ブラウザーに勝手に決めつけさせない
+  res.set("Cross-Origin-Resource-Policy", "same-origin"); // ほかのサイトから読み込ませない
+  next();
+});
+```
+
+**④ テストを足す**
+
+単体テスト `test/unit/validate.test.ts` は、全体を置き換えます。
+```powershell
+code test/unit/validate.test.ts
+```
+```typescript
+import { describe, expect, it } from "vitest";
+import { isValidTitle, parseId } from "../../src/validate.js";
+
+describe("parseId（id のチェック）", () => {
+  it("1以上の整数なら、その数を返す", () => {
+    expect(parseId("1")).toBe(1);
+    expect(parseId("42")).toBe(42);
+  });
+
+  it("0 や マイナスなら null", () => {
+    expect(parseId("0")).toBeNull();
+    expect(parseId("-3")).toBeNull();
+  });
+
+  it("小数なら null", () => {
+    expect(parseId("1.5")).toBeNull();
+  });
+
+  it("数字でなければ null", () => {
+    expect(parseId("abc")).toBeNull();
+    expect(parseId("")).toBeNull();
+  });
+
+  it("データベースに入る一番大きい数（2147483647）までなら、その数を返す", () => {
+    expect(parseId("2147483647")).toBe(2147483647);
+  });
+
+  it("データベースに入らないほど大きければ null", () => {
+    expect(parseId("2147483648")).toBeNull();
+    expect(parseId("470288847678943623")).toBeNull();
+  });
+});
+
+describe("isValidTitle（title のチェック）", () => {
+  it("1〜200文字の文字列なら true", () => {
+    expect(isValidTitle("牛乳を買う")).toBe(true);
+    expect(isValidTitle("a".repeat(200))).toBe(true);
+  });
+
+  it("空、または空白だけなら false", () => {
+    expect(isValidTitle("")).toBe(false);
+    expect(isValidTitle("   ")).toBe(false);
+  });
+
+  it("201文字以上なら false", () => {
+    expect(isValidTitle("a".repeat(201))).toBe(false);
+  });
+
+  it("前後の空白は数えない", () => {
+    expect(isValidTitle(`  ${"a".repeat(200)}  `)).toBe(true);
+  });
+
+  it("見えない文字の NUL（\\u0000）が入っていたら false", () => {
+    expect(isValidTitle("牛乳\u0000を買う")).toBe(false);
+  });
+
+  it("文字列でなければ false", () => {
+    expect(isValidTitle(123)).toBe(false);
+    expect(isValidTitle(null)).toBe(false);
+    expect(isValidTitle(undefined)).toBe(false);
+  });
+});
+```
+
+機能テスト `test/functional/tasks.test.ts` は、3か所を直します。
+```powershell
+code test/functional/tasks.test.ts
+```
+1つ目：「POST /tasks（登録）」の `it.each` の表に、1行足します。
+```typescript
+    ["201文字", "a".repeat(201)],
+    ["NUL 文字入り", "a\u0000b"],
+```
+2つ目：「GET /tasks/:id（1件取得）」の `it.each` に、`"2147483648"` を足します。
+```typescript
+  it.each(["abc", "1.5", "0", "-1", "2147483648"])("id が「%s」なら 400", async (id) => {
+```
+3つ目：「そのほか」の最後（`X-Powered-By` のテストの下）に足します。
+```typescript
+  it("ブラウザーを守るヘッダーを付けている", async () => {
+    const res = await request(app).get("/health");
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["cross-origin-resource-policy"]).toBe("same-origin");
+  });
+```
+
+**⑤ 手元で確かめる**
+```powershell
+npm run build
+npm run test:unit
+docker compose up -d db
+npm test
+```
+
+| コマンド | 期待する結果 |
+|---|---|
+| `npm run test:unit` | `Tests  12 passed (12)` |
+| `npm test` | `Tests  42 passed (42)`（単体 12 ＋ 機能 30） |
+
+**⑥ push して PR を作り、マージする**
+```powershell
+git add src test
+git commit -m "ZAP が見つけた弱点を直す（500 エラー・ヘッダー不足）"
+git push -u origin fix-zap-findings
+gh pr create --base main --title "ZAP が見つけた弱点を直す" --body "大きすぎる id・NUL 文字を 400 で断り、ヘッダーを2つ付ける"
+```
+「CI / セキュリティテスト（ZAP）」のログの最後が `FAIL-NEW: 0 … WARN-NEW: 0 … PASS: 119` になり、⚠ の知らせが出なければ OK です。✅ を確かめてからマージします。
+```powershell
+gh pr merge --merge --delete-branch
+git switch main
+git pull
+```
+> 💡 直したものをリリースするときは、10-4 と同じ手順で、次の番号のタグ（`v1.0.1` など）を付けます。
 
 ---
 
@@ -1993,7 +2520,7 @@ git push origin v1.0.0
 |---|---|---|
 | ① | ブランチを作って直し、単体テストを動かす | `git switch -c <ブランチ名>` → `npm run test:unit`（機能テストも見るなら `npm test`） |
 | ② | push する（GitHub Actions が動く） | `git push -u origin <ブランチ名>` → `gh run watch` |
-| ③ | PR を作る | `gh pr create --base main` → PR の画面で ✅ を確かめる |
+| ③ | PR を作る | `gh pr create --base main` → PR の画面で ✅ を確かめる。セキュリティテスト（ZAP）に ⚠ があれば、Summary とレポートを確かめる |
 | ④ | マージする | `gh pr merge --merge --delete-branch` → `git switch main` → `git pull` |
 | ⑤ | リリースするときだけ、タグを付ける | `git tag -a v1.0.1 -m "v1.0.1"` → `git push origin v1.0.1` → Summary と Security タブを確かめる |
 
@@ -2004,7 +2531,7 @@ git push origin v1.0.0
 - [ ] `/health` が `{"status":"ok","db":"ok"}` を返す
 - [ ] タスクの登録・一覧・1件取得・更新・削除ができる
 - [ ] 空のタイトル・ない `id`・`abc` のような `id` で、`400` / `404` が返る
-- [ ] `npm run test:unit` で 9件、`npm test` で 36件すべて通る。テストを実行しても、`taskdb` のデータは消えない
+- [ ] `npm run test:unit` で 12件、`npm test` で 42件すべて通る（10-6 の後）。テストを実行しても、`taskdb` のデータは消えない
 - [ ] `/health` の応答に `RateLimit-Policy` のヘッダーがある
 - [ ] GitHub に `.env` がなく、`.env.example` にパスワードが書かれていない
 - [ ] コミットのメールアドレスが noreply アドレスになっている
@@ -2017,6 +2544,9 @@ git push origin v1.0.0
 - [ ] （B4）Trivy のスキャンで、弱点が 0 件。イメージに npm が入っていない（`docker compose exec app sh -c "command -v npm || echo no-npm"` が `no-npm`）
 - [ ] （B4）main のコミットにタグを付けると、Release が「タグの確認 → テスト → イメージ作成とスキャン」まで動き、Summary と Security タブに結果が出る
 - [ ] （B4）PR のブランチのコミットに付けたタグは、「タグの確認」で止まる
+- [ ] （B4）タグの Release で「コードスキャン」も動き、Security タブに `refs/tags/…` の CodeQL の結果が出る
+- [ ] （B4）main 向けの PR で「セキュリティテスト（ZAP）」が動き、`WARN-NEW: 0`（⚠ なし）。push のときは `skipping`
+- [ ] （B4）`/tasks/2147483648` と、NUL 文字入りの title で、500 ではなく 400 が返る
 
 ---
 
@@ -2132,3 +2662,11 @@ git push origin v1.0.0
 ### 13-25. `gh run watch` で `no runs found` と出る / 何も表示されない
 - 原因：task-api 以外のフォルダで実行した、または動いている実行がない
 - 対処：`cd $HOME\task-api` してから実行する。終わった実行は `gh run list` → `gh run view <番号>` で見る
+
+### 13-26. 「セキュリティテスト（ZAP）」に ⚠ が付く
+- 原因：ZAP が弱点（FAIL か WARN）を見つけた（止めない作りなので、ジョブそのものは ✅ になる）。アプリを変えていなくても、**ZAP の検査項目が増えると、ある日から出る**ことがある
+- 対処：Summary の表で指摘の名前を見て、レポート（`zap-report`）の HTML で URL と応答を確かめる。500 が返っているなら、`app.log` にアプリのエラーが出ているので、原因を直す（10-6）。誤検知（本当は問題ないもの）なら、チームで確認したうえで記録しておく
+
+### 13-27. 「セキュリティテスト（ZAP）」が「ZAP がうまく動きませんでした」になる / `PASS` がほとんどない
+- 原因：アプリが起動していない、`openapi.yaml` の書き方が間違っている、または `RATE_LIMIT_PER_MINUTE` を書き忘れて、ほとんどの応答が 429（アクセスが多すぎる）になった
+- 対処：ログの「アプリを起動する」で `✅ アプリが起動しました` が出ているか確かめる。`openapi.yaml` は 10-5 ② と見比べる。`ci.yml` の `security-test` の `env` に `RATE_LIMIT_PER_MINUTE: "100000"` があるか確かめる
