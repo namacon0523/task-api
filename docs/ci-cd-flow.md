@@ -1,9 +1,9 @@
 # task-api の CI/CD 処理フロー
 
-開発からタグ付けまでに、いつ・何が・どのツールで動くかの一覧です。手順の詳しい説明は、構築手順書（[Mac 版](manual-mac.md) / [Windows 版](manual-windows.md)）の 9〜11章を見てください。
+開発から ROSA へのデプロイまでに、いつ・何が・どのツールで動くかの一覧です。手順の詳しい説明は、構築手順書（[Mac 版](manual-mac.md) / [Windows 版](manual-windows.md)）の 9〜12章を見てください。
 
 - 最終確認日：2026-12-03
-- ⑤-5〜⑦ は、クラウド移行（E4）で追加する予定です（まだ動いていません）
+- ⑤-5〜⑦ も動いています（2026-12-03 に v1.0.3 で、承認からデプロイまで確認）
 
 ## 全体の流れ
 ```
@@ -18,18 +18,18 @@
    ↓ マージ
 ④ main：テストは動かさない（CodeQL だけ）
    ↓ git tag v1.0.0 → git push origin v1.0.0
-⑤ GitHub Actions（Release）：タグの確認 → テスト ＋ CodeQL → イメージ作成 → イメージスキャン →（予定）ECR に登録
-   ↓（予定）
+⑤ GitHub Actions（Release）：タグの確認 → テスト ＋ CodeQL → イメージ作成 → イメージスキャン → ECR に登録
+   ↓
 ⑥ デプロイの承認（スキャン結果を見て、人が Approve）
-   ↓（予定）
-⑦ ROSA にデプロイ（入れ替え → 完了を待つ → /health を確認）
+   ↓
+⑦ ROSA にデプロイ（入れ替え → 完了を待つ → /health を確認。データは RDS）
 ```
 
 ## ① ローカル（feature ブランチ）
 | 処理 | ツール | 失敗したとき | 手順書 |
 |---|---|---|---|
-| ブランチを作って直す | Git、VS Code | — | 11章 |
-| 単体テスト（`npm run test:unit`、DB なし、12件） | Vitest | 止めない。作業を続けられる | 9-1 ⑧、11章 |
+| ブランチを作って直す | Git、VS Code | — | 12章 |
+| 単体テスト（`npm run test:unit`、DB なし、12件） | Vitest | 止めない。作業を続けられる | 9-1 ⑧、12章 |
 | （任意）全部のテスト（`npm test`、42件） | Vitest、Docker（`db` コンテナ） | 同上 | 9-1 ⑧ |
 
 ## ② feature ブランチへの push
@@ -62,13 +62,15 @@
 | ⑤-2 コードスキャン（テストと同時に動く） | GitHub Actions（`release.yml` から `codeql.yml` を呼ぶ）、CodeQL | 結果を Security タブに出す（イメージを作るかどうかには使わない） | 10-3、10-4 |
 | ⑤-3 イメージ作成 | GitHub Actions、Docker | 止める | 10-3 |
 | ⑤-4 イメージスキャン | GitHub Actions、Trivy 0.77.0 | **止めない**。⚠ の知らせを出し、結果を Summary の表と Security タブ（SARIF）に出す。**人が必ず確認する** | 10-2、10-3 |
-| ⑤-5 ECR に登録（予定） | AWS OIDC、Amazon ECR | — | E4 で追加 |
+| ⑤-5 ECR に登録 | GitHub Actions（Environment「registry」）、AWS OIDC ・ IAM、Amazon ECR | 止める（⑥ ⑦ は動かない） | 11-2〜11-4、11-7 |
 
-## ⑥・⑦（予定）
-| 処理 | ツール | 手順書 |
-|---|---|---|
-| ⑥ デプロイの承認（スキャン結果を見て Approve） | GitHub の Environment「production」 | E4 の後に C 章で追加 |
-| ⑦ ROSA にデプロイ（入れ替え → 完了を待つ → `/health` を確認） | `oc`、OpenShift（ROSA）、Amazon RDS | 同上 |
+## ⑥ 承認 ・ ⑦ デプロイ
+| 処理 | ツール | 失敗したとき | 手順書 |
+|---|---|---|---|
+| ⑥ デプロイの承認（スキャン結果を見て Approve） | GitHub の Environment「production」 | 承認するまで、デプロイのジョブは始まらない（Waiting） | 11-4、11-9 |
+| ⑦ ROSA にデプロイ（マニフェストの適用 → 入れ替えの完了を待つ） | GitHub Actions、`oc` 4.22.22、OpenShift（ROSA） | ❌ になる。古い Pod は残るので、アプリは止まらない | 11-7、11-9 |
+| ⑦ `/health` を確認（DB にもつながるか） | `curl`、Amazon RDS（別の VPC、ピアリングでつなぐ） | ❌ になる | 11-5、11-6、11-8 |
+| （クラスターを作り直した後）接続情報がないとき | GitHub Actions | ⚠ を出して ⑦ を飛ばす | 11-8 |
 
 ## 流れの外で動いているもの
 | 処理 | ツール | 手順書 |

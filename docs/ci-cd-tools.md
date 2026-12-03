@@ -3,7 +3,7 @@
 CI/CD の各処理で「何をしているか」と「どのツールが、何を担当しているか」の一覧です。いつ動くかの流れは [ci-cd-flow.md](ci-cd-flow.md)、作り方は構築手順書（[Mac 版](manual-mac.md) / [Windows 版](manual-windows.md)）を見てください。
 
 - 最終確認日：2026-12-03
-- 「予定」と書いたものは、クラウド移行（E4）で追加します（まだ動いていません）
+- ⑤-5〜⑦ も動いています（構築手順書の 11章 C）
 
 ---
 
@@ -57,13 +57,19 @@ CI/CD の各処理で「何をしているか」と「どのツールが、何�
 | ⑤-3 イメージ作成 | Docker | `Dockerfile` からアプリのイメージを作る（OS の部品を最新にし、npm を消す） | `Dockerfile` |
 | ⑤-4 イメージスキャン | Trivy 0.77.0 | イメージの部品（OS・npm）の弱点を調べる。見つかっても止めず、⚠ の知らせを出す | `release.yml` の「イメージスキャン（Trivy）」 |
 | ⑤-4 結果を残す | GitHub Actions の Summary、codeql-action/upload-sarif | 弱点の表を実行結果のページに出し、SARIF 形式で Security タブに登録する | `release.yml` |
-| ⑤-5 ECR に登録（予定） | AWS OIDC・IAM、Amazon ECR | 鍵を置かずに AWS に入り、イメージを登録する | E4 で追加 |
+| ⑤-5 AWS に入る | aws-actions/configure-aws-credentials（v6.3.0）、GitHub の OIDC、IAM ロール | 鍵を置かずに、その場かぎりの権限を受け取る（Environment「registry」のジョブだけが入れる） | `release.yml`、IAM ロール `task-api-github-ecr-push` |
+| ⑤-5 ECR に登録 | Docker、Amazon ECR | イメージにタグを付けて登録する（同じタグの上書きは禁止） | `release.yml`、ECR `task-api` |
 
-## ⑥・⑦（予定）
-| 処理 | ツール | ツールがすること |
-|---|---|---|
-| ⑥ デプロイの承認 | GitHub の Environment「production」 | 人がスキャン結果を確かめて Approve するまで、デプロイを止めておく |
-| ⑦ ROSA にデプロイ | `oc`、OpenShift（ROSA）、Amazon RDS | 新しいイメージに入れ替え、完了を待ち、`/health` で動いているか確かめる |
+## ⑥ 承認 ・ ⑦ デプロイ
+| 処理 | ツール | ツールがすること | 設定・ファイル |
+|---|---|---|---|
+| ⑥ デプロイの承認 | GitHub の Environment「production」 | 承認者が Approve するまで、デプロイのジョブを止めておく（`v*` のタグだけ） | GitHub の Settings → Environments |
+| ⑦ oc を用意する | `oc` 4.22.22 | 版と sha256 で固定して入れる | `release.yml` |
+| ⑦ ROSA にログイン | ServiceAccount `task-api-deployer` のトークン | プロジェクト task-api の入れ替えだけができる | `deploy/openshift/admin/deployer.yaml`、Secret `OC_SERVER` ・ `OC_TOKEN` |
+| ⑦ 入れ替え | OpenShift（ROSA） | マニフェストを適用し、新しい Pod の準備ができてから古い Pod を止める。起動の前に initContainer でテーブルを作る | `deploy/openshift/app/` |
+| ⑦ イメージを取る | ROSA のワーカー、Amazon ECR | ECR のリポジトリポリシーで許されたワーカーのロールが、イメージを取る | ECR のリポジトリポリシー |
+| ⑦ データを保存 | Amazon RDS for PostgreSQL 17、VPC ピアリング | 別の VPC の RDS に、証明書を確かめて（`verify-full`）つなぐ。アプリ用ユーザー `taskapp_app` を使う | Secret `task-api-db`、`rds-ca.yaml`、`setup-db-user.sh` |
+| ⑦ `/health` を確認 | `curl` | Route の `/health` が ok を返すか確かめる（URL は公開のログでは隠す） | `release.yml` |
 
 ## 流れの外で動いているもの
 | 処理 | ツール | ツールがすること |
@@ -98,6 +104,12 @@ CI/CD の各処理で「何をしているか」と「どのツールが、何�
 | GitHub ルールセット | マージの制御 | ③④ | — |
 | Dependabot | 部品の弱点の見張り | 常に | — |
 | Secret scanning / Push protection | 秘密の漏れを防ぐ | 常に | — |
-| AWS OIDC・IAM、Amazon ECR、Amazon RDS（予定） | クラウド | ⑤-5、⑦ | E4 で決める |
-| OpenShift（ROSA）、`oc`（予定） | デプロイ先 | ⑦ | E4 で決める |
-| GitHub Environment（予定） | 承認 | ⑥ | — |
+| aws-actions/configure-aws-credentials | AWS へのログイン（OIDC） | ⑤-5 | v6.3.0（コミット番号で固定） |
+| AWS IAM（OIDC プロバイダー ・ ロール） | 鍵を置かない権限 | ⑤-5 | — |
+| Amazon ECR | イメージの置き場所 | ⑤-5、⑦ | — |
+| GitHub Environment（registry ・ production） | 権限の範囲 ・ 承認 | ⑤-5、⑥ | — |
+| OpenShift（ROSA HCP）、`oc` | デプロイ先 | ⑦ | 4.22.22 |
+| Amazon RDS for PostgreSQL | データベース | ⑦ | 17.12（db.t4g.micro） |
+| AWS Secrets Manager | RDS の管理者パスワードの保管（7日ごとに自動で変える） | 11-6、11-8 | — |
+| Amazon VPC（ピアリング） | ROSA の VPC と RDS の VPC をつなぐ | ⑦ | — |
+| AWS CLI | AWS の操作 | 11章 | 2 |
