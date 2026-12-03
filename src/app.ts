@@ -8,6 +8,13 @@ export const app = express();
 app.disable("x-powered-by"); // 使っているソフト（Express）を、外に知らせない
 app.use(express.json()); // 送られてきた JSON を、req.body で読めるようにする
 
+// どの応答にも、ブラウザーを守るためのヘッダーを付ける
+app.use((req, res, next) => {
+  res.set("X-Content-Type-Options", "nosniff"); // 中身の種類を、ブラウザーに勝手に決めつけさせない
+  res.set("Cross-Origin-Resource-Policy", "same-origin"); // ほかのサイトから読み込ませない
+  next();
+});
+
 // 1つの IP アドレスから、1分間に100回までしかアクセスできないようにする
 // （たくさんアクセスして、サーバーやデータベースを止める攻撃を防ぐ）
 // CI のセキュリティテスト（ZAP）は短い時間にたくさんアクセスするので、

@@ -52,6 +52,7 @@ describe("POST /tasks（登録）", () => {
     ["空", ""],
     ["空白だけ", "   "],
     ["201文字", "a".repeat(201)],
+    ["NUL 文字入り", "a\u0000b"],
     ["数字", 123],
     ["なし", undefined],
   ])("title が「%s」なら 400", async (_label, title) => {
@@ -94,7 +95,7 @@ describe("GET /tasks/:id（1件取得）", () => {
     expect(res.status).toBe(404);
   });
 
-  it.each(["abc", "1.5", "0", "-1"])("id が「%s」なら 400", async (id) => {
+  it.each(["abc", "1.5", "0", "-1", "2147483648"])("id が「%s」なら 400", async (id) => {
     const res = await request(app).get(`/tasks/${id}`);
     expect(res.status).toBe(400);
   });
@@ -168,5 +169,11 @@ describe("そのほか", () => {
   it("使っているソフトの名前（X-Powered-By）を返さない", async () => {
     const res = await request(app).get("/health");
     expect(res.headers["x-powered-by"]).toBeUndefined();
+  });
+
+  it("ブラウザーを守るヘッダーを付けている", async () => {
+    const res = await request(app).get("/health");
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["cross-origin-resource-policy"]).toBe("same-origin");
   });
 });
