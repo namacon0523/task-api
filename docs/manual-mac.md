@@ -2577,7 +2577,7 @@ ROSA のワーカーが、このリポジトリからイメージを取れるよ
 
 ```bash
 ACCT=$(aws sts get-caller-identity --query Account --output text)
-cat > /tmp/ecr-policy.json <<EOF
+POLICY=$(cat <<EOF
 {
   "Version": "2012-10-17",
   "Statement": [{
@@ -2588,8 +2588,11 @@ cat > /tmp/ecr-policy.json <<EOF
   }]
 }
 EOF
-aws ecr set-repository-policy --repository-name task-api --policy-text file:///tmp/ecr-policy.json
+)
+aws ecr set-repository-policy --repository-name task-api --policy-text "$POLICY"
 ```
+
+> 💡 JSON はファイルにせず、変数に入れて直接渡します。Windows の `aws.exe` は、Git Bash の `/tmp` のファイルを読めない（`Unable to load paramfile`）ためです。
 
 > 💡 ROSA のワーカーの標準の権限（`ROSAWorkerInstancePolicy`）は、`red-hat-managed=true` の印が付いたリポジトリしか読めません。この設定がないと、⑦ で `ImagePullBackOff` になります（[14-25](#14-25-⑦-で-pod-が-imagepullbackoff-になるnot-authorized-to-perform-ecrbatchgetimage)）。ワーカーのロールの名前は、クラスターを作り直しても変わりません。
 
@@ -2613,7 +2616,7 @@ ACCT=$(aws sts get-caller-identity --query Account --output text)
 aws iam create-open-id-connect-provider \
   --url https://token.actions.githubusercontent.com \
   --client-id-list sts.amazonaws.com
-cat > /tmp/trust.json <<EOF
+TRUST=$(cat <<EOF
 {
   "Version": "2012-10-17",
   "Statement": [{
@@ -2629,7 +2632,8 @@ cat > /tmp/trust.json <<EOF
   }]
 }
 EOF
-cat > /tmp/perm.json <<EOF
+)
+PERM=$(cat <<EOF
 {
   "Version": "2012-10-17",
   "Statement": [
@@ -2640,10 +2644,11 @@ cat > /tmp/perm.json <<EOF
   ]
 }
 EOF
+)
 aws iam create-role --role-name task-api-github-ecr-push \
-  --assume-role-policy-document file:///tmp/trust.json --max-session-duration 3600
+  --assume-role-policy-document "$TRUST" --max-session-duration 3600
 aws iam put-role-policy --role-name task-api-github-ecr-push \
-  --policy-name ecr-push-task-api --policy-document file:///tmp/perm.json
+  --policy-name ecr-push-task-api --policy-document "$PERM"
 ```
 OIDC プロバイダーがすでにあると `EntityAlreadyExists` と出ます。アカウントに1つあればよいので、そのまま次に進みます。
 
@@ -3016,9 +3021,10 @@ EP=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DB
 ARN=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text)
 MASTER_USER=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].MasterUsername' --output text)
 DB_NAME=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].DBName' --output text)
+# JSON の読み取りと乱数づくりは node で行う（Windows の Git Bash にも python3 がないことが多いため）
 MASTER_PW=$(aws secretsmanager get-secret-value --secret-id "$ARN" --query SecretString --output text \
-  | python3 -c 'import sys,json;print(json.load(sys.stdin)["password"],end="")')
-APP_PW=$(python3 -c 'import secrets;print(secrets.token_urlsafe(32),end="")')
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).password))')
+APP_PW=$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("base64url"))')
 
 # RDS の証明書（psql でも、相手が本物の RDS かを確かめる）
 oc apply -n "$NS" -f "$DIR/app/rds-ca.yaml" >/dev/null
@@ -3084,9 +3090,13 @@ echo "作業用の Pod と Secret を消しました（結果：${PHASE}）"
 [ "$PHASE" = "Succeeded" ] || exit 1
 
 # アプリ用の Secret（taskapp_app で、証明書を確かめてつなぐ）
+# 本人だけが読める使い捨てのファイルに書いて渡し、すぐ消す（Windows の oc.exe は /dev/stdin を読めないため）
 oc delete secret task-api-db -n "$NS" --ignore-not-found >/dev/null
-printf 'postgres://taskapp_app:%s@%s:5432/%s?sslmode=verify-full' "$APP_PW" "$EP" "$DB_NAME" \
-  | oc create secret generic task-api-db -n "$NS" --from-file=DATABASE_URL=/dev/stdin >/dev/null
+TMP=$(umask 077 && mktemp)
+trap 'rm -f "$TMP"' EXIT
+printf 'postgres://taskapp_app:%s@%s:5432/%s?sslmode=verify-full' "$APP_PW" "$EP" "$DB_NAME" > "$TMP"
+oc create secret generic task-api-db -n "$NS" --from-file=DATABASE_URL="$TMP" >/dev/null
+rm -f "$TMP"
 unset APP_PW
 echo "Secret task-api-db を作りました"
 

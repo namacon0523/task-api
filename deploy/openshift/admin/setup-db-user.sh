@@ -18,9 +18,10 @@ EP=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DB
 ARN=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text)
 MASTER_USER=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].MasterUsername' --output text)
 DB_NAME=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].DBName' --output text)
+# JSON の読み取りと乱数づくりは node で行う（Windows の Git Bash にも python3 がないことが多いため）
 MASTER_PW=$(aws secretsmanager get-secret-value --secret-id "$ARN" --query SecretString --output text \
-  | python3 -c 'import sys,json;print(json.load(sys.stdin)["password"],end="")')
-APP_PW=$(python3 -c 'import secrets;print(secrets.token_urlsafe(32),end="")')
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).password))')
+APP_PW=$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("base64url"))')
 
 # RDS の証明書（psql でも、相手が本物の RDS かを確かめる）
 oc apply -n "$NS" -f "$DIR/app/rds-ca.yaml" >/dev/null
@@ -86,9 +87,13 @@ echo "作業用の Pod と Secret を消しました（結果：${PHASE}）"
 [ "$PHASE" = "Succeeded" ] || exit 1
 
 # アプリ用の Secret（taskapp_app で、証明書を確かめてつなぐ）
+# 本人だけが読める使い捨てのファイルに書いて渡し、すぐ消す（Windows の oc.exe は /dev/stdin を読めないため）
 oc delete secret task-api-db -n "$NS" --ignore-not-found >/dev/null
-printf 'postgres://taskapp_app:%s@%s:5432/%s?sslmode=verify-full' "$APP_PW" "$EP" "$DB_NAME" \
-  | oc create secret generic task-api-db -n "$NS" --from-file=DATABASE_URL=/dev/stdin >/dev/null
+TMP=$(umask 077 && mktemp)
+trap 'rm -f "$TMP"' EXIT
+printf 'postgres://taskapp_app:%s@%s:5432/%s?sslmode=verify-full' "$APP_PW" "$EP" "$DB_NAME" > "$TMP"
+oc create secret generic task-api-db -n "$NS" --from-file=DATABASE_URL="$TMP" >/dev/null
+rm -f "$TMP"
 unset APP_PW
 echo "Secret task-api-db を作りました"
 
