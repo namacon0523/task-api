@@ -285,10 +285,12 @@ jobs:
         id: zap
         continue-on-error: true # 弱点が見つかっても、次のステップへ進む
         run: |
+          # 確かめたうえで「問題なし」とした項目は、web/zap-baseline.conf に理由と一緒に書いてある
           mkdir -p zap && chmod 777 zap
+          cp web/zap-baseline.conf zap/
           status=0
           docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
-            zap-baseline.py -t http://localhost:8080 \
+            zap-baseline.py -t http://localhost:8080 -c zap-baseline.conf \
             -r zap-web-report.html -w zap-web-report.md || status=$?
           # 終わりの番号の意味：0 = 問題なし、1 = FAIL あり、2 = WARN あり、3 = ZAP 自体のエラー
           {

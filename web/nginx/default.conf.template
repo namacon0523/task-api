@@ -16,6 +16,9 @@ server {
     add_header Referrer-Policy "no-referrer" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
     add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header Cross-Origin-Opener-Policy "same-origin" always; # ほかのサイトの画面と、同じ窓を分け合わない
+    add_header Cross-Origin-Embedder-Policy "require-corp" always; # ほかのサイトのものを、許可なく埋め込まない
+    add_header Cross-Origin-Resource-Policy "same-origin" always; # ほかのサイトから読み込ませない
 
     # OpenShift が「動いているか」を確かめる場所
     location = /healthz {
@@ -30,6 +33,7 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; # 本当のアクセス元を API に伝える
         proxy_hide_header X-Content-Type-Options; # 上で付けるので、二重にしない
+        proxy_hide_header Cross-Origin-Resource-Policy; # 同上
         proxy_connect_timeout 5s;
         proxy_read_timeout 30s;
     }
