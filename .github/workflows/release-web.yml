@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # 名前の後ろに付ける印（GitHub の Variables「NAME_SUFFIX」。例：-test）。
+  # 設定しなければ空で、ECR のリポジトリ・プロジェクトの名前は task-api のまま。
+  # 1 つの AWS アカウント・クラスターに、何人かが並べて作るときだけ使う
+  NAME_SUFFIX: ${{ vars.NAME_SUFFIX }}
+
 jobs:
   check-tag:
     name: タグの確認
@@ -33,6 +39,14 @@ jobs:
             echo "::error title=タグの確認::$GITHUB_REF_NAME が main のコミットに付いていません。main にマージした後のコミットにタグを付けてください"
             exit 1
           fi
+
+      - name: 名前の印（NAME_SUFFIX）の形を確かめる
+        run: |
+          if ! echo "$NAME_SUFFIX" | grep -qE '^(-[a-z0-9]{1,12})?$'; then
+            echo "::error title=名前の印::Variables の NAME_SUFFIX は、空か「-」＋英小文字・数字 12 文字まで（例：-test）にしてください"
+            exit 1
+          fi
+          echo "✅ ECR のリポジトリ・プロジェクトの名前の印：「${NAME_SUFFIX:-（なし）}」"
 
       - name: 版の番号を取り出す（web-v1.0.0 → v1.0.0）
         id: version
@@ -133,9 +147,9 @@ jobs:
           ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
         run: |
           aws ecr get-login-password | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-          docker tag "$IMAGE" "$ECR_REGISTRY/task-api-web:$VERSION"
-          docker push "$ECR_REGISTRY/task-api-web:$VERSION"
-          echo "✅ ECR に task-api-web:$VERSION を登録しました" >> "$GITHUB_STEP_SUMMARY"
+          docker tag "$IMAGE" "$ECR_REGISTRY/task-api-web$NAME_SUFFIX:$VERSION"
+          docker push "$ECR_REGISTRY/task-api-web$NAME_SUFFIX:$VERSION"
+          echo "✅ ECR に task-api-web$NAME_SUFFIX:$VERSION を登録しました" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------- ⑥ 承認 → ⑦ ROSA にデプロイ ----------
   deploy:
@@ -146,7 +160,7 @@ jobs:
     permissions:
       contents: read
     env:
-      IMAGE: ${{ secrets.ECR_REGISTRY }}/task-api-web:${{ needs.check-tag.outputs.version }}
+      IMAGE: ${{ secrets.ECR_REGISTRY }}/task-api-web${{ vars.NAME_SUFFIX }}:${{ needs.check-tag.outputs.version }}
       OC_SERVER: ${{ secrets.OC_SERVER }}
       OC_TOKEN: ${{ secrets.OC_TOKEN }}
       OC_VERSION: "4.22.22"
@@ -178,14 +192,14 @@ jobs:
         run: |
           oc login --server="$OC_SERVER" --token="$OC_TOKEN" > /dev/null
           for f in deploy/openshift/web/*.yaml; do
-            sed "s|IMAGE_PLACEHOLDER|$IMAGE|g" "$f" | oc apply -n task-api -f -
+            sed "s|IMAGE_PLACEHOLDER|$IMAGE|g" "$f" | oc apply -n "task-api$NAME_SUFFIX" -f -
           done
-          oc rollout status deployment/task-web -n task-api --timeout=5m
+          oc rollout status deployment/task-web -n "task-api$NAME_SUFFIX" --timeout=5m
 
       - name: 画面と API を確かめる
         if: steps.check.outputs.skip != 'true'
         run: |
-          host=$(oc get route task-web -n task-api -o jsonpath='{.spec.host}')
+          host=$(oc get route task-web -n "task-api$NAME_SUFFIX" -o jsonpath='{.spec.host}')
           echo "::add-mask::$host" # Route の名前（クラスターの名前を含む）を、公開のログに出さない
           curl -fsS --retry 6 --retry-delay 5 --retry-all-errors -o index.html "https://$host/"
           grep -q '<div id="root">' index.html

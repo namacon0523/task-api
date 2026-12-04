@@ -4,14 +4,17 @@
 #
 # 使い方（task-api のフォルダで、aws login と cluster-admin での oc login を済ませてから）：
 #   AWS_PROFILE=<プロファイル> bash deploy/openshift/admin/setup-db-user.sh
+#   （名前に印を付けたとき：NAME_SUFFIX=-test AWS_PROFILE=<プロファイル> bash …）
 #
 # ・RDS の管理者パスワードは、Secrets Manager が 7 日ごとに自動で変える。アプリには使わせない
 # ・アプリ用のパスワードは、ここで新しく作り、Secret task-api-db にだけ入れる（画面にもファイルにも出さない）
 # ・RDS は VPC の中にしかないので、クラスターの中に使い捨ての Pod を作って psql を動かし、終わったら消す
 set -euo pipefail
 export AWS_REGION="${AWS_REGION:-ap-northeast-1}"
-NS=task-api
-DB_ID="${DB_ID:-task-api-db}"
+# 名前の印（例：NAME_SUFFIX=-test）。GitHub の Variables の NAME_SUFFIX と同じ値にする。ふだんは空
+NAME_SUFFIX="${NAME_SUFFIX:-}"
+NS="task-api${NAME_SUFFIX}"
+DB_ID="${DB_ID:-task-api-db${NAME_SUFFIX}}"
 DIR="$(cd "$(dirname "$0")/.." && pwd)" # deploy/openshift
 
 EP=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" --query 'DBInstances[0].Endpoint.Address' --output text)
