@@ -1,2 +1,4 @@
-# Windows で clone しても、シェルスクリプトの改行を LF のままにする（CRLF だと bash で動かない）
+# Windows で clone しても、改行を LF のままにする
+# （コンテナに入れるファイルや、シェルスクリプトが CRLF だと動かないことがあるため）
+* text=auto eol=lf
 *.sh text eol=lf
